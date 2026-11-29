@@ -11,7 +11,12 @@ Motor de aritmética simbólica exata + IR + gerador de código, em C11.
 - **Projeção correta para f64/f32**: intervalos MPFR com precisão crescente
   (Ziv). O resultado é sempre o binário mais próximo do valor exato.
 - **IR SSA** com dobra exata de constantes, reuso de nós, contração FMA
-  controlada por política, interpretador exato e emissor de C.
+  controlada por política, interpretador exato e dois emissores de C:
+  - f64 estrito (ou com FMA explícita);
+  - **racional**: entradas inteiras com faixa declarada, numerador inteiro
+    exato sobre denominador fixo e um único arredondamento no fim. Uma análise
+    de intervalos prova que nada passa de 128 bits (senão o modo é recusado).
+    O runtime fica em `include/snam/rt.h`, só cabeçalho.
 - **Geometria**: grades triangulares, triângulo equilátero exato, mapas afins
   exatos e geração f64 por cantos.
 
@@ -39,6 +44,7 @@ cmake --build build-asan -j && ctest --test-dir build-asan
 
 ./build/bench_mesh 10
 ./build/bench_num            # núcleo exato (--json para máquina)
+./build/bench_conj           # conjugados: ingênuo vs f64 estrito vs racional
 
 # fuzzing diferencial longo: 0 iterações = usa o tempo, aqui 15 min
 ./build-asan/fuzz_diff 0 <semente> 900
@@ -50,7 +56,8 @@ cmake --build build-asan -j && ctest --test-dir build-asan
 include/snam/   API pública (num.h, ir.h, geo.h, status.h)
 src/            núcleo: num.c (exato), round.c (f64/f32), ir.c, emit_c.c, geo.c
 tools/          geradores usados no build (gen_conj.c)
-tests/          testes unitários + A/B do código gerado contra a referência exata
+tests/          testes unitários, A/B do código gerado contra a referência exata,
+                golden/ com o C gerado esperado (determinismo)
 bench/          benchmarks (malha A/B e núcleo exato; mediana de 7)
 fuzz/           fuzzing diferencial: 64 bits vs GMP, núcleo vs MPFR, identidades
 examples/       rascunhos da linguagem .snam

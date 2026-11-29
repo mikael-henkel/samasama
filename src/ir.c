@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+static void fail(snam_ir *ir, snam_status s) { if (!ir->err) ir->err = s; }
+
 void snam_ir_init(snam_ir *ir) { memset(ir, 0, sizeof *ir); }
 
 void snam_ir_clear(snam_ir *ir) {
@@ -12,10 +14,33 @@ void snam_ir_clear(snam_ir *ir) {
     free(ir->nodes);
     free(ir->outputs);
     free(ir->hash);
+    free(ir->in_lo);
+    free(ir->in_hi);
+    free(ir->in_has);
     memset(ir, 0, sizeof *ir);
 }
 
-static void fail(snam_ir *ir, snam_status s) { if (!ir->err) ir->err = s; }
+void snam_ir_input_range(snam_ir *ir, uint32_t index, int64_t lo, int64_t hi) {
+    if (ir->err) return;
+    if (lo > hi) { fail(ir, SNAM_EINVAL); return; }
+    if (index >= ir->in_cap) {
+        uint32_t cap = ir->in_cap ? ir->in_cap : 8;
+        while (cap <= index) cap *= 2;
+        int64_t *l = realloc(ir->in_lo, cap * sizeof *l);
+        if (l) ir->in_lo = l;
+        int64_t *h = realloc(ir->in_hi, cap * sizeof *h);
+        if (h) ir->in_hi = h;
+        uint8_t *f = realloc(ir->in_has, cap);
+        if (f) ir->in_has = f;
+        if (!l || !h || !f) { fail(ir, SNAM_ENOMEM); return; }
+        memset(ir->in_has + ir->in_cap, 0, cap - ir->in_cap);
+        ir->in_cap = cap;
+    }
+    ir->in_lo[index] = lo;
+    ir->in_hi[index] = hi;
+    ir->in_has[index] = 1;
+}
+
 
 static int is_commutative(snam_op op) { return op == SNAM_OP_ADD || op == SNAM_OP_MUL; }
 

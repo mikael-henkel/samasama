@@ -1,7 +1,13 @@
 /*
- * A/B do código gerado contra a referência exata, no mesmo formato do
- * experimento antigo: x = n·2^-27, 2048 entradas, comparação bit a bit com o
- * f64 mais próximo do valor exato.
+ * A/B do código gerado contra a referência exata, no formato do experimento
+ * antigo: x = n·2^-27, y = x + 1/3 (depois de o IR eliminar o produto dos
+ * conjugados), comparação bit a bit com o f64 mais próximo do valor exato.
+ *
+ *   strict  entrada double x = (double)n·2^-27, f64 estrito
+ *   ratio   entrada int64 n, numerador inteiro e um único arredondamento
+ *
+ * Lote 1: 2048 n com |n| < 2^53 (x exato em double).
+ * Lote 2: 8250 n "ampliados": 64 bits completos, extremos, potências de 2.
  */
 #include <math.h>
 #include <stdint.h>
@@ -10,33 +16,77 @@
 #include "check.h"
 
 void snam_conj(const double *restrict in, double *restrict out);
+void snam_conj_ratio(const int64_t *restrict in, double *restrict out);
+
+static uint64_t lcg = 0x5eed;
+static uint64_t next(void) { return lcg = lcg * 6364136223846793005ull + 1442695040888963407ull; }
+
+/* f64 mais próximo de (3n + 2^27) / (3·2^27), calculado com snam_num */
+static double exact(int64_t n, snam_num *tmp, mpq_t q) {
+    mpz_set_si(mpq_numref(q), (long)n);
+    mpz_mul_ui(mpq_numref(q), mpq_numref(q), 3);
+    mpz_add_ui(mpq_numref(q), mpq_numref(q), 1ul << 27);
+    mpz_set_ui(mpq_denref(q), 3ul << 27);
+    mpq_canonicalize(q);
+    snam_num_set_mpq(tmp, q);
+    double d;
+    snam_num_to_double(&d, tmp);
+    return d;
+}
+
+static double ulps(double got, double ref) {
+    double u = nextafter(fabs(ref), INFINITY) - fabs(ref);
+    return fabs(got - ref) / u;
+}
 
 int main(void) {
-    snam_num x, r, third;
-    snam_num_init(&x); snam_num_init(&r); snam_num_init(&third);
-    snam_num_set_q(&third, 1, 3);
+    snam_num t;
+    snam_num_init(&t);
     mpq_t q;
     mpq_init(q);
-    uint64_t lcg = 0x5eed;
-    int same = 0, total = 2048;
-    double maxulp = 0;
+
+    /* lote 1 */
+    int s_same = 0, r_same = 0, total = 2048;
+    double s_max = 0;
     for (int k = 0; k < total; k++) {
-        lcg = lcg * 6364136223846793005ull + 1442695040888963407ull;
-        int64_t n = (int64_t)(lcg >> 11) - (int64_t)(1ull << 52);  /* |n| < 2^53: x exato em f64 */
-        double in = ldexp((double)n, -27), out;
-        snam_conj(&in, &out);
-        mpq_set_d(q, in);
-        snam_num_set_mpq(&x, q);
-        snam_num_add(&r, &x, &third);
-        double ref;
-        CHECK_OK(snam_num_to_double(&ref, &r));
-        same += out == ref;
-        double ulp = fabs(out - ref) / (nextafter(fabs(ref), INFINITY) - fabs(ref));
-        if (ulp > maxulp) maxulp = ulp;
+        int64_t n = (int64_t)(next() >> 11) - (int64_t)(1ull << 52);
+        double x = ldexp((double)n, -27), ys, yr;
+        snam_conj(&x, &ys);
+        snam_conj_ratio(&n, &yr);
+        double ref = exact(n, &t, q);
+        s_same += ys == ref;
+        r_same += yr == ref;
+        s_max = fmax(s_max, ulps(ys, ref));
     }
-    printf("conjugados f64 estrito: %d/%d bit a bit, erro máx %.2f ulp\n", same, total, maxulp);
-    CHECK(maxulp <= 1.0);
+    printf("lote 1 (|n| < 2^53): estrito %d/%d (máx %.2f ulp), racional %d/%d\n",
+           s_same, total, s_max, r_same, total);
+    CHECK(r_same == total);
+    CHECK(s_max <= 1.0);
+
+    /* lote 2 */
+    int64_t ext[64];
+    int ne = 0;
+    ext[ne++] = 0; ext[ne++] = 1; ext[ne++] = -1;
+    ext[ne++] = INT64_MAX; ext[ne++] = -INT64_MAX; ext[ne++] = INT64_MAX - 1;
+    for (int b = 52; b <= 62; b++) {
+        ext[ne++] = (int64_t)1 << b; ext[ne++] = ((int64_t)1 << b) + 1; ext[ne++] = -((int64_t)1 << b) - 1;
+    }
+    int total2 = 8250, r2 = 0, s2 = 0;
+    for (int k = 0; k < total2; k++) {
+        int64_t n = k < ne ? ext[k] : (int64_t)(next() >> 1) * ((next() & 1) ? 1 : -1);
+        if (n == INT64_MIN) n = -INT64_MAX;
+        if (k % 3 == 0 && k >= ne) n >>= (next() % 40);   /* espalha magnitudes */
+        double x = ldexp((double)n, -27), ys, yr;
+        snam_conj(&x, &ys);
+        snam_conj_ratio(&n, &yr);
+        double ref = exact(n, &t, q);
+        r2 += yr == ref;
+        s2 += ys == ref;
+    }
+    printf("lote 2 (64 bits): estrito %d/%d, racional %d/%d\n", s2, total2, r2, total2);
+    CHECK(r2 == total2);
+
     mpq_clear(q);
-    snam_num_clear(&x); snam_num_clear(&r); snam_num_clear(&third);
+    snam_num_clear(&t);
     CHECK_DONE();
 }

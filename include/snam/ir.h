@@ -47,6 +47,9 @@ typedef struct snam_ir {
     uint32_t ninputs;
     snam_ref *outputs;
     uint32_t noutputs, outcap;
+    int64_t *in_lo, *in_hi;  /* faixa declarada de cada entrada inteira */
+    uint8_t *in_has;
+    uint32_t in_cap;
     uint32_t *hash;      /* tabela aberta: índice do nó + 1, 0 = vazio */
     uint32_t hashcap;
     snam_status err;     /* primeiro erro encontrado pelo construtor */
@@ -74,6 +77,23 @@ snam_status snam_ir_eval(const snam_ir *ir, const snam_num *in, snam_num *out);
  * Constantes saem como literais hexadecimais com arredondamento correto.
  * Só emite nós alcançáveis a partir das saídas. */
 snam_status snam_ir_emit_c(const snam_ir *ir, FILE *f, const char *name, snam_fp_policy pol);
+
+/*
+ * Modo racional (caminho inteiro exato).
+ *
+ * Declara que a entrada index é um inteiro em [lo, hi]. Com todas as entradas
+ * vivas declaradas e todas as constantes racionais, snam_ir_emit_c_ratio
+ * emite  void name(const int64_t *restrict in, double *restrict out)  que
+ * calcula cada saída como numerador inteiro sobre um denominador fixo e só
+ * arredonda uma vez, no fim. Uma análise de intervalos exata prova que nenhum
+ * intermediário passa de 128 bits; cada nó usa int64 quando a faixa permite.
+ *
+ * Erros: SNAM_ENOTREPR (constante irracional), SNAM_EINVAL (entrada sem
+ * faixa ou nó FMA), SNAM_ERANGE (algum intermediário não cabe em 128 bits).
+ * O código gerado inclui "snam/rt.h" e precisa de __int128 (GCC/Clang).
+ */
+void snam_ir_input_range(snam_ir *ir, uint32_t index, int64_t lo, int64_t hi);
+snam_status snam_ir_emit_c_ratio(const snam_ir *ir, FILE *f, const char *name);
 
 void snam_ir_dump(const snam_ir *ir, FILE *f);
 

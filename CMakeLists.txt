@@ -42,6 +42,7 @@ add_library(snam
   src/round.c
   src/ir.c
   src/emit_c.c
+  src/emit_ratio.c
   src/geo.c)
 target_include_directories(snam PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(snam PUBLIC MPFR::MPFR GMP::GMP PRIVATE snam_flags)
@@ -54,14 +55,15 @@ add_executable(snam_gen_conj tools/gen_conj.c)
 target_link_libraries(snam_gen_conj PRIVATE snam snam_flags)
 set(SNAM_GEN_DIR ${CMAKE_CURRENT_BINARY_DIR}/gen)
 add_custom_command(
-  OUTPUT ${SNAM_GEN_DIR}/conj_gen.c
+  OUTPUT ${SNAM_GEN_DIR}/conj_gen.c ${SNAM_GEN_DIR}/conj_ratio_gen.c
   COMMAND ${CMAKE_COMMAND} -E make_directory ${SNAM_GEN_DIR}
-  COMMAND snam_gen_conj ${SNAM_GEN_DIR}/conj_gen.c
+  COMMAND snam_gen_conj strict ${SNAM_GEN_DIR}/conj_gen.c
+  COMMAND snam_gen_conj ratio ${SNAM_GEN_DIR}/conj_ratio_gen.c
   DEPENDS snam_gen_conj
-  COMMENT "SNAM: gerando conj_gen.c")
+  COMMENT "SNAM: gerando conj_gen.c e conj_ratio_gen.c")
 
 enable_testing()
-foreach(t num coef round ir geo)
+foreach(t num coef round rt ir geo)
   add_executable(test_${t} tests/test_${t}.c)
   target_link_libraries(test_${t} PRIVATE snam snam_flags)
   add_test(NAME ${t} COMMAND test_${t})
@@ -71,13 +73,21 @@ add_executable(test_fp_contract tests/test_fp_contract.c tests/fp_probe.c)
 target_link_libraries(test_fp_contract PRIVATE snam snam_flags)
 add_test(NAME fp_contract COMMAND test_fp_contract)
 
-add_executable(test_conj_ab tests/test_conj_ab.c ${SNAM_GEN_DIR}/conj_gen.c)
+add_executable(test_conj_ab tests/test_conj_ab.c ${SNAM_GEN_DIR}/conj_gen.c ${SNAM_GEN_DIR}/conj_ratio_gen.c)
 target_link_libraries(test_conj_ab PRIVATE snam snam_flags)
 add_test(NAME conj_ab COMMAND test_conj_ab)
+
+# Determinismo: o código gerado precisa bater byte a byte com a referência.
+add_test(NAME golden_conj COMMAND ${CMAKE_COMMAND} -E compare_files
+  ${SNAM_GEN_DIR}/conj_ratio_gen.c ${CMAKE_CURRENT_SOURCE_DIR}/tests/golden/conj_ratio_gen.c)
+add_test(NAME golden_conj_strict COMMAND ${CMAKE_COMMAND} -E compare_files
+  ${SNAM_GEN_DIR}/conj_gen.c ${CMAKE_CURRENT_SOURCE_DIR}/tests/golden/conj_gen.c)
 
 if(SNAM_BENCH)
   add_executable(bench_num bench/bench_num.c)
   target_link_libraries(bench_num PRIVATE snam snam_flags)
+  add_executable(bench_conj bench/bench_conj.c ${SNAM_GEN_DIR}/conj_gen.c ${SNAM_GEN_DIR}/conj_ratio_gen.c)
+  target_link_libraries(bench_conj PRIVATE snam snam_flags)
   add_executable(bench_mesh bench/bench_mesh.c)
   target_link_libraries(bench_mesh PRIVATE snam snam_flags)
 endif()

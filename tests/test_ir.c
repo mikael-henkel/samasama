@@ -86,6 +86,52 @@ int main(void) {
     CHECK(count_op(&ir, SNAM_OP_FMA) == 0);
     snam_ir_clear(&ir);
 
+    /* modo racional: recusas e escolha de tipo */
+    {
+        char buf[8192];
+        FILE *f;
+        size_t len;
+        /* √2 sobrando: não é racional */
+        snam_ir_init(&ir);
+        a = snam_ir_input(&ir, 0);
+        snam_ir_input_range(&ir, 0, -10, 10);
+        snam_ir_output(&ir, snam_ir_mul(&ir, a, snam_ir_const(&ir, &s2)));
+        f = tmpfile();
+        CHECK(snam_ir_emit_c_ratio(&ir, f, "g") == SNAM_ENOTREPR);
+        fclose(f);
+        snam_ir_clear(&ir);
+        /* entrada sem faixa */
+        snam_ir_init(&ir);
+        snam_ir_output(&ir, snam_ir_add(&ir, snam_ir_input(&ir, 0), snam_ir_const_q(&ir, 1, 3)));
+        f = tmpfile();
+        CHECK(snam_ir_emit_c_ratio(&ir, f, "g") == SNAM_EINVAL);
+        fclose(f);
+        snam_ir_clear(&ir);
+        /* n³ com n de 64 bits estoura 128 bits: recusa em vez de gerar */
+        snam_ir_init(&ir);
+        a = snam_ir_input(&ir, 0);
+        snam_ir_input_range(&ir, 0, -INT64_MAX, INT64_MAX);
+        snam_ir_output(&ir, snam_ir_mul(&ir, snam_ir_mul(&ir, a, a), a));
+        f = tmpfile();
+        CHECK(snam_ir_emit_c_ratio(&ir, f, "g") == SNAM_ERANGE);
+        fclose(f);
+        snam_ir_clear(&ir);
+        /* faixa pequena: tudo em int64, sem __int128 nos nós */
+        snam_ir_init(&ir);
+        a = snam_ir_input(&ir, 0);
+        snam_ir_input_range(&ir, 0, -1000, 1000);
+        snam_ir_output(&ir, snam_ir_add(&ir, snam_ir_mul(&ir, a, a), snam_ir_const_q(&ir, 2, 7)));
+        f = tmpfile();
+        CHECK_OK(snam_ir_emit_c_ratio(&ir, f, "g"));
+        rewind(f);
+        len = fread(buf, 1, sizeof buf - 1, f);
+        buf[len] = 0;
+        fclose(f);
+        CHECK(strstr(buf, "const snam_i128") == NULL);
+        CHECK(strstr(buf, "UINT64_C(7)") != NULL);
+        snam_ir_clear(&ir);
+    }
+
     snam_num_clear(&s2); snam_num_clear(&two); snam_num_clear(&three); snam_num_clear(&v);
     snam_num_clear(&in); snam_num_clear(&out);
     CHECK_DONE();
