@@ -31,6 +31,9 @@ jobs:
         run: cmake --build build
       - name: Testes
         run: ctest --test-dir build --output-on-failure
+      - name: Fuzzing diferencial (2 min)
+        if: matrix.sanitize == 'ON'
+        run: ./build/fuzz_diff 0 ${{ github.run_number }} 120
       - name: Benchmark (indicativo)
         if: matrix.type == 'Release'
-        run: ./build/bench_mesh 10
+        run: ./build/bench_mesh 10 && ./build/bench_num

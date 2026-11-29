@@ -28,9 +28,18 @@ typedef struct snam_mono {
     int16_t e;   /* expoente de e */
 } snam_mono;
 
+/* Coeficiente racional. Interno: use as funções da API, não os campos.
+ * Pequeno (big = 0): n/d em 64 bits. Grande (big = 1): mpq do GMP. */
+typedef struct snam_coef {
+    int64_t n;
+    uint64_t d;
+    mpq_t q;
+    uint8_t big;
+} snam_coef;
+
 typedef struct snam_term {
     snam_mono m;
-    mpq_t c;
+    snam_coef c;
 } snam_term;
 
 typedef struct snam_num {
@@ -85,6 +94,22 @@ int snam_num_get_mpq(mpq_t q, const snam_num *x);
  */
 snam_status snam_num_to_double(double *out, const snam_num *x);
 snam_status snam_num_to_float(float *out, const snam_num *x);
+
+/* Coeficiente do termo i, copiado para q (já inicializado). */
+void snam_num_term_coef(mpq_t q, const snam_num *x, size_t i);
+
+/*
+ * Limites contra explosão de termos e de coeficientes. Uma operação cujo
+ * resultado passe deles devolve SNAM_ELIMIT. 0 = sem limite.
+ * Padrão: 65536 termos e 1 Mbit por numerador ou denominador.
+ * Configuração global do processo: ajuste antes de abrir threads.
+ */
+typedef struct snam_limits { size_t max_terms; size_t max_coef_bits; } snam_limits;
+void snam_set_limits(snam_limits lim);
+snam_limits snam_get_limits(void);
+
+/* Só para testes: 1 força todos os coeficientes para GMP. */
+void snam_debug_force_big(int on);
 
 /* Texto: "1/3 + 2·√2 - π" (UTF-8) ou ASCII ("1/3 + 2*sqrt2 - pi"). */
 typedef enum { SNAM_FMT_UTF8, SNAM_FMT_ASCII } snam_fmt;

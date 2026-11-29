@@ -10,7 +10,8 @@ typedef enum snam_status {
     SNAM_EPREC,      /* arredondamento não decidido até a precisão máxima */
     SNAM_EPARSE,     /* texto inválido */
     SNAM_ENOMEM,     /* falha de alocação */
-    SNAM_EINVAL      /* argumento inválido */
+    SNAM_EINVAL,     /* argumento inválido */
+    SNAM_ELIMIT      /* passou de snam_limits (termos ou bits) */
 } snam_status;
 
 const char *snam_status_str(snam_status s);

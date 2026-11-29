@@ -61,7 +61,7 @@ add_custom_command(
   COMMENT "SNAM: gerando conj_gen.c")
 
 enable_testing()
-foreach(t num round ir geo)
+foreach(t num coef round ir geo)
   add_executable(test_${t} tests/test_${t}.c)
   target_link_libraries(test_${t} PRIVATE snam snam_flags)
   add_test(NAME ${t} COMMAND test_${t})
@@ -76,6 +76,14 @@ target_link_libraries(test_conj_ab PRIVATE snam snam_flags)
 add_test(NAME conj_ab COMMAND test_conj_ab)
 
 if(SNAM_BENCH)
+  add_executable(bench_num bench/bench_num.c)
+  target_link_libraries(bench_num PRIVATE snam snam_flags)
   add_executable(bench_mesh bench/bench_mesh.c)
   target_link_libraries(bench_mesh PRIVATE snam snam_flags)
 endif()
+
+# Fuzzing diferencial: o ctest roda uma passada curta e determinística.
+# Rodada longa: ./fuzz_diff 0 <semente> <segundos>
+add_executable(fuzz_diff fuzz/fuzz_diff.c)
+target_link_libraries(fuzz_diff PRIVATE snam snam_flags)
+add_test(NAME fuzz_diff COMMAND fuzz_diff 2000 1)

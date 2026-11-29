@@ -7,6 +7,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "coef.h"
+
+int snam__force_big = 0;
+void snam_debug_force_big(int on) { snam__force_big = on != 0; }
+
+static snam_limits g_limits = {65536, 1u << 20};
+void snam_set_limits(snam_limits lim) { g_limits = lim; }
+snam_limits snam_get_limits(void) { return g_limits; }
+
 const char *snam_status_str(snam_status s) {
     switch (s) {
     case SNAM_OK: return "ok";
@@ -17,6 +26,7 @@ const char *snam_status_str(snam_status s) {
     case SNAM_EPARSE: return "texto inválido";
     case SNAM_ENOMEM: return "sem memória";
     case SNAM_EINVAL: return "argumento inválido";
+    case SNAM_ELIMIT: return "limite de termos ou de bits excedido";
     }
     return "status desconhecido";
 }
@@ -36,7 +46,7 @@ static int mono_is_one(snam_mono m) { return !m.r2 && !m.r3 && !m.pi && !m.e; }
 void snam_num_init(snam_num *x) { x->n = x->cap = 0; x->t = NULL; }
 
 void snam_num_set_zero(snam_num *x) {
-    for (size_t i = 0; i < x->n; i++) mpq_clear(x->t[i].c);
+    for (size_t i = 0; i < x->n; i++) coef_clear(&x->t[i].c);
     x->n = 0;
 }
 
@@ -59,15 +69,11 @@ static snam_status reserve(snam_num *x, size_t n) {
     return SNAM_OK;
 }
 
-/* Acrescenta um termo sem normalizar; o mpq novo fica inicializado em c. */
-static snam_status push(snam_num *x, snam_mono m, const mpq_t c) {
-    snam_status s = reserve(x, x->n + 1);
-    if (s) return s;
+/* Acrescenta uma cópia de c sem normalizar (capacidade já reservada). */
+static void push_copy(snam_num *x, snam_mono m, const snam_coef *c) {
     x->t[x->n].m = m;
-    mpq_init(x->t[x->n].c);
-    mpq_set(x->t[x->n].c, c);
+    coef_init_copy(&x->t[x->n].c, c);
     x->n++;
-    return SNAM_OK;
 }
 
 static int term_cmp(const void *pa, const void *pb) {
@@ -81,8 +87,8 @@ static void normalize(snam_num *x) {
     size_t w = 0;
     for (size_t r = 0; r < x->n; r++) {
         if (w > 0 && snam_mono_cmp(&x->t[w - 1].m, &x->t[r].m) == 0) {
-            mpq_add(x->t[w - 1].c, x->t[w - 1].c, x->t[r].c);
-            mpq_clear(x->t[r].c);
+            coef_add(&x->t[w - 1].c, &x->t[w - 1].c, &x->t[r].c);
+            coef_clear(&x->t[r].c);
             continue;
         }
         if (w != r) x->t[w] = x->t[r];
@@ -91,11 +97,33 @@ static void normalize(snam_num *x) {
     x->n = w;
     w = 0;
     for (size_t r = 0; r < x->n; r++) {
-        if (mpq_sgn(x->t[r].c) == 0) { mpq_clear(x->t[r].c); continue; }
+        if (coef_sgn(&x->t[r].c) == 0) { coef_clear(&x->t[r].c); continue; }
         if (w != r) x->t[w] = x->t[r];
         w++;
     }
     x->n = w;
+}
+
+static snam_status check_limits(const snam_num *x) {
+    if (g_limits.max_terms && x->n > g_limits.max_terms) return SNAM_ELIMIT;
+    if (g_limits.max_coef_bits) {
+        for (size_t i = 0; i < x->n; i++) {
+            const snam_coef *c = &x->t[i].c;
+            if (!c->big) continue;  /* pequenos têm ≤ 63 bits */
+            if (mpz_sizeinbase(mpq_numref(c->q), 2) > g_limits.max_coef_bits ||
+                mpz_sizeinbase(mpq_denref(c->q), 2) > g_limits.max_coef_bits)
+                return SNAM_ELIMIT;
+        }
+    }
+    return SNAM_OK;
+}
+
+/* Fecha uma operação: confere limites e troca o resultado para dst. */
+static snam_status finish(snam_num *dst, snam_num *r) {
+    snam_status s = check_limits(r);
+    if (!s) snam_num_swap(dst, r);
+    snam_num_clear(r);
+    return s;
 }
 
 snam_status snam_num_copy(snam_num *dst, const snam_num *src) {
@@ -103,17 +131,30 @@ snam_status snam_num_copy(snam_num *dst, const snam_num *src) {
     snam_num_set_zero(dst);
     snam_status s = reserve(dst, src->n);
     if (s) return s;
-    for (size_t i = 0; i < src->n; i++) push(dst, src->t[i].m, src->t[i].c);
+    for (size_t i = 0; i < src->n; i++) push_copy(dst, src->t[i].m, &src->t[i].c);
     return SNAM_OK;
 }
 
+void snam_num_term_coef(mpq_t q, const snam_num *x, size_t i) { coef_get_mpq(q, &x->t[i].c); }
+
 /* ---------- construção ---------- */
 
-snam_status snam_num_set_term(snam_num *x, const mpq_t c, snam_mono m) {
+static snam_status set_coef(snam_num *x, snam_coef *c, snam_mono m) {
     snam_num_set_zero(x);
+    if (coef_sgn(c) == 0) { coef_clear(c); return SNAM_OK; }
+    snam_status s = reserve(x, 1);
+    if (s) { coef_clear(c); return s; }
+    x->t[0].m = m;
+    x->t[0].c = *c;   /* toma posse */
+    x->n = 1;
+    return SNAM_OK;
+}
+
+snam_status snam_num_set_term(snam_num *x, const mpq_t c, snam_mono m) {
     if (m.r2 > 1 || m.r3 > 1) return SNAM_EINVAL;
-    if (mpq_sgn(c) == 0) return SNAM_OK;
-    return push(x, m, c);
+    snam_coef k;
+    coef_init_mpq(&k, c);
+    return set_coef(x, &k, m);
 }
 
 snam_status snam_num_set_mpq(snam_num *x, const mpq_t q) {
@@ -122,6 +163,16 @@ snam_status snam_num_set_mpq(snam_num *x, const mpq_t q) {
 
 snam_status snam_num_set_q(snam_num *x, long num, unsigned long den) {
     if (den == 0) return SNAM_EDIVZERO;
+    uint64_t an = abs_i64((int64_t)num), d = (uint64_t)den;
+    if (an <= (uint64_t)INT64_MAX && d <= (uint64_t)INT64_MAX) {
+        uint64_t g = an ? an : d, b = d;
+        while (b) { uint64_t t = g % b; g = b; b = t; }   /* gcd(an, d) */
+        if (an == 0) { snam_num_set_zero(x); return SNAM_OK; }
+        snam_coef k;
+        int64_t n = (int64_t)(an / g);
+        coef_init_small(&k, num < 0 ? -n : n, d / g);
+        return set_coef(x, &k, (snam_mono){0, 0, 0, 0});
+    }
     mpq_t q;
     mpq_init(q);
     mpz_set_si(mpq_numref(q), num);
@@ -135,12 +186,9 @@ snam_status snam_num_set_q(snam_num *x, long num, unsigned long den) {
 snam_status snam_num_set_si(snam_num *x, long v) { return snam_num_set_q(x, v, 1); }
 
 static snam_status set_unit(snam_num *x, snam_mono m) {
-    mpq_t one;
-    mpq_init(one);
-    mpq_set_ui(one, 1, 1);
-    snam_status s = snam_num_set_term(x, one, m);
-    mpq_clear(one);
-    return s;
+    snam_coef k;
+    coef_init_small(&k, 1, 1);
+    return set_coef(x, &k, m);
 }
 snam_status snam_num_set_sqrt2(snam_num *x) { return set_unit(x, (snam_mono){1, 0, 0, 0}); }
 snam_status snam_num_set_sqrt3(snam_num *x) { return set_unit(x, (snam_mono){0, 1, 0, 0}); }
@@ -203,20 +251,31 @@ snam_status snam_num_set_str(snam_num *x, const char *s) {
 
 /* ---------- aritmética ---------- */
 
+/* Soma por intercalação: os dois lados já estão ordenados, então não há sort. */
 static snam_status add_scaled(snam_num *dst, const snam_num *a, const snam_num *b, int sign) {
     snam_num r;
     snam_num_init(&r);
     snam_status s = reserve(&r, a->n + b->n);
-    for (size_t i = 0; !s && i < a->n; i++) s = push(&r, a->t[i].m, a->t[i].c);
-    for (size_t i = 0; !s && i < b->n; i++) {
-        s = push(&r, b->t[i].m, b->t[i].c);
-        if (!s && sign < 0) mpq_neg(r.t[r.n - 1].c, r.t[r.n - 1].c);
+    if (s) return s;
+    size_t i = 0, j = 0;
+    while (i < a->n || j < b->n) {
+        int c = i == a->n ? 1 : j == b->n ? -1 : snam_mono_cmp(&a->t[i].m, &b->t[j].m);
+        if (c < 0) { push_copy(&r, a->t[i].m, &a->t[i].c); i++; continue; }
+        if (c > 0) {
+            push_copy(&r, b->t[j].m, &b->t[j].c);
+            if (sign < 0) coef_neg(&r.t[r.n - 1].c);
+            j++;
+            continue;
+        }
+        snam_coef sum;
+        coef_init_copy(&sum, &b->t[j].c);
+        if (sign < 0) coef_neg(&sum);
+        coef_add(&sum, &a->t[i].c, &sum);
+        if (coef_sgn(&sum) != 0) { r.t[r.n].m = a->t[i].m; r.t[r.n].c = sum; r.n++; }
+        else coef_clear(&sum);
+        i++; j++;
     }
-    if (s) { snam_num_clear(&r); return s; }
-    normalize(&r);
-    snam_num_swap(dst, &r);
-    snam_num_clear(&r);
-    return SNAM_OK;
+    return finish(dst, &r);
 }
 
 snam_status snam_num_add(snam_num *dst, const snam_num *a, const snam_num *b) { return add_scaled(dst, a, b, +1); }
@@ -225,7 +284,7 @@ snam_status snam_num_sub(snam_num *dst, const snam_num *a, const snam_num *b) { 
 snam_status snam_num_neg(snam_num *dst, const snam_num *a) {
     snam_status s = snam_num_copy(dst, a);
     if (s) return s;
-    for (size_t i = 0; i < dst->n; i++) mpq_neg(dst->t[i].c, dst->t[i].c);
+    for (size_t i = 0; i < dst->n; i++) coef_neg(&dst->t[i].c);
     return SNAM_OK;
 }
 
@@ -239,30 +298,28 @@ static int add_exp(int16_t *out, int a, int b) {
 snam_status snam_num_mul(snam_num *dst, const snam_num *a, const snam_num *b) {
     snam_num r;
     snam_num_init(&r);
+    if (a->n && b->n && a->n > SIZE_MAX / b->n) return SNAM_ELIMIT;
     snam_status s = reserve(&r, a->n * b->n);
-    mpq_t c;
-    mpq_init(c);
     for (size_t i = 0; !s && i < a->n; i++) {
-        for (size_t j = 0; !s && j < b->n; j++) {
+        for (size_t j = 0; j < b->n; j++) {
             const snam_mono *ma = &a->t[i].m, *mb = &b->t[j].m;
             snam_mono m;
-            unsigned long factor = 1;
-            m.r2 = ma->r2 + mb->r2;
-            m.r3 = ma->r3 + mb->r3;
+            uint32_t factor = 1;
+            m.r2 = (uint8_t)(ma->r2 + mb->r2);
+            m.r3 = (uint8_t)(ma->r3 + mb->r3);
             if (m.r2 == 2) { m.r2 = 0; factor *= 2; }   /* √2·√2 = 2 */
             if (m.r3 == 2) { m.r3 = 0; factor *= 3; }   /* √3·√3 = 3 */
             if (!add_exp(&m.pi, ma->pi, mb->pi) || !add_exp(&m.e, ma->e, mb->e)) { s = SNAM_ERANGE; break; }
-            mpq_mul(c, a->t[i].c, b->t[j].c);
-            if (factor != 1) { mpz_mul_ui(mpq_numref(c), mpq_numref(c), factor); mpq_canonicalize(c); }
-            s = push(&r, m, c);
+            snam_term *t = &r.t[r.n];
+            t->m = m;
+            t->c.big = 0;
+            coef_mul_k(&t->c, &a->t[i].c, &b->t[j].c, factor);
+            r.n++;
         }
     }
-    mpq_clear(c);
     if (s) { snam_num_clear(&r); return s; }
     normalize(&r);
-    snam_num_swap(dst, &r);
-    snam_num_clear(&r);
-    return SNAM_OK;
+    return finish(dst, &r);
 }
 
 /* Conjugado: troca o sinal de √2 (flip2) e/ou de √3 (flip3). */
@@ -271,7 +328,7 @@ static snam_status conj_flip(snam_num *dst, const snam_num *a, int flip2, int fl
     if (s) return s;
     for (size_t i = 0; i < dst->n; i++) {
         int neg = (flip2 && dst->t[i].m.r2) ^ (flip3 && dst->t[i].m.r3);
-        if (neg) mpq_neg(dst->t[i].c, dst->t[i].c);
+        if (neg) coef_neg(&dst->t[i].c);
     }
     return SNAM_OK;
 }
@@ -300,7 +357,7 @@ snam_status snam_num_inv(snam_num *dst, const snam_num *a) {
         else {
             t->m.pi = (int16_t)-t->m.pi;
             t->m.e = (int16_t)-t->m.e;
-            mpq_inv(t->c, t->c);
+            coef_inv(&t->c);
             s = snam_num_mul(&r, &c3, &c2);
             if (!s) s = snam_num_mul(&r, &r, &nrm);
         }
@@ -351,14 +408,14 @@ int snam_num_is_rational(const snam_num *x) {
 int snam_num_equal(const snam_num *a, const snam_num *b) {
     if (a->n != b->n) return 0;
     for (size_t i = 0; i < a->n; i++)
-        if (snam_mono_cmp(&a->t[i].m, &b->t[i].m) || !mpq_equal(a->t[i].c, b->t[i].c)) return 0;
+        if (snam_mono_cmp(&a->t[i].m, &b->t[i].m) || !coef_eq(&a->t[i].c, &b->t[i].c)) return 0;
     return 1;
 }
 
 int snam_num_get_mpq(mpq_t q, const snam_num *x) {
     if (!snam_num_is_rational(x)) return 0;
     if (x->n == 0) mpq_set_ui(q, 0, 1);
-    else mpq_set(q, x->t[0].c);
+    else coef_get_mpq(q, &x->t[0].c);
     return 1;
 }
 
@@ -398,13 +455,13 @@ char *snam_num_to_str(const snam_num *x, snam_fmt fmt) {
     mpq_init(a);
     for (size_t i = 0; i < x->n; i++) {
         const snam_term *t = &x->t[i];
-        int neg = mpq_sgn(t->c) < 0;
+        int neg = coef_sgn(&t->c) < 0;
         if (i == 0) { if (neg) sb_put(&b, "-"); }
         else sb_put(&b, neg ? " - " : " + ");
-        mpq_abs(a, t->c);
-        int unit = mpz_cmp_ui(mpq_numref(a), 1) == 0 && mpz_cmp_ui(mpq_denref(a), 1) == 0;
         const char *m = "";
-        if (!unit || mono_is_one(t->m)) {
+        if (!coef_abs_is_one(&t->c) || mono_is_one(t->m)) {
+            coef_get_mpq(a, &t->c);
+            mpq_abs(a, a);
             char *s = mpq_get_str(NULL, 10, a);
             sb_put(&b, s);
             void (*fr)(void *, size_t);

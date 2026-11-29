@@ -4,7 +4,8 @@
 
 Motor de aritmética simbólica exata + IR + gerador de código, em C11.
 
-- **Números exatos** em Q(√2, √3)[π^±1, e^±1], com racionais GMP.
+- **Números exatos** em Q(√2, √3)[π^±1, e^±1]. Coeficientes pequenos ficam
+  em 64 bits (contas em `__int128`) e só passam para GMP quando estouram.
   Soma, subtração, multiplicação, divisão por qualquer algébrico não nulo e
   potências inteiras (inclusive negativas).
 - **Projeção correta para f64/f32**: intervalos MPFR com precisão crescente
@@ -37,6 +38,10 @@ cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DSNAM_SANITIZE=ON
 cmake --build build-asan -j && ctest --test-dir build-asan
 
 ./build/bench_mesh 10
+./build/bench_num            # núcleo exato (--json para máquina)
+
+# fuzzing diferencial longo: 0 iterações = usa o tempo, aqui 15 min
+./build-asan/fuzz_diff 0 <semente> 900
 ```
 
 ## Estrutura
@@ -46,7 +51,8 @@ include/snam/   API pública (num.h, ir.h, geo.h, status.h)
 src/            núcleo: num.c (exato), round.c (f64/f32), ir.c, emit_c.c, geo.c
 tools/          geradores usados no build (gen_conj.c)
 tests/          testes unitários + A/B do código gerado contra a referência exata
-bench/          benchmarks A/B (mediana de 7, mesmo buffer, mesma política FP)
+bench/          benchmarks (malha A/B e núcleo exato; mediana de 7)
+fuzz/           fuzzing diferencial: 64 bits vs GMP, núcleo vs MPFR, identidades
 examples/       rascunhos da linguagem .snam
 compiler/       front-end da linguagem (fase 3)
 cmake/          FindGMP / FindMPFR
