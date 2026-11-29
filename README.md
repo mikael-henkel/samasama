@@ -79,6 +79,7 @@ cmake --build build-asan -j && ctest --test-dir build-asan
 ./build/bench_num            # núcleo exato (--json para máquina)
 ./build/bench_conj           # conjugados: ingênuo, f64 estrito, racional e controle manual
 ./build/bench_rt             # mesma projeção racional, escalar e SIMD em lotes
+./build/bench_terrain        # terreno em blocos: float32 xyz contra grade exata (0, 10 e 1000 km)
 
 # fuzzing diferencial longo: 0 iterações = usa o tempo, aqui 15 min
 ./build-asan/fuzz_diff 0 <semente> 900

@@ -39,4 +39,4 @@ jobs:
         run: ./build/fuzz_diff 0 ${{ github.run_number }} 120
       - name: Benchmark (indicativo)
         if: matrix.type == 'Release'
-        run: ./build/bench_mesh 10 && ./build/bench_num
+        run: ./build/bench_mesh 10 && ./build/bench_num && ./build/bench_terrain 10
