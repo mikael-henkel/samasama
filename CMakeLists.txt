@@ -91,6 +91,11 @@ if(Vulkan_FOUND)
   target_link_libraries(test_vk_spirv PRIVATE snam snam_flags Vulkan::Vulkan)
   add_test(NAME vk_spirv COMMAND test_vk_spirv)
   set_tests_properties(vk_spirv PROPERTIES SKIP_RETURN_CODE 77)
+  if(SNAM_SANITIZE)
+    # O loader/ICD do Vulkan vaza memória por conta própria dentro de
+    # vkCreateInstance. Os vazamentos do emissor já são checados em test_spirv.
+    set_tests_properties(vk_spirv PROPERTIES ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
+  endif()
 endif()
 
 add_executable(test_fp_contract tests/test_fp_contract.c tests/fp_probe.c)
