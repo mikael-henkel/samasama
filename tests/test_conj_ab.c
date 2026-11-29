@@ -17,6 +17,12 @@
 
 void snam_conj(const double *restrict in, double *restrict out);
 void snam_conj_ratio(const int64_t *restrict in, double *restrict out);
+void snam_conj_n(const double *restrict in, double *restrict out, size_t count);
+void snam_conj_ratio_n(const int64_t *restrict in, double *restrict out, size_t count);
+
+#define TOTAL2 8250
+static int64_t b_n[TOTAL2];
+static double b_x[TOTAL2], b_ys[TOTAL2], b_yr[TOTAL2], b_bs[TOTAL2], b_br[TOTAL2];
 
 static uint64_t lcg = 0x5eed;
 static uint64_t next(void) { return lcg = lcg * 6364136223846793005ull + 1442695040888963407ull; }
@@ -71,7 +77,7 @@ int main(void) {
     for (int b = 52; b <= 62; b++) {
         ext[ne++] = (int64_t)1 << b; ext[ne++] = ((int64_t)1 << b) + 1; ext[ne++] = -((int64_t)1 << b) - 1;
     }
-    int total2 = 8250, r2 = 0, s2 = 0;
+    int total2 = TOTAL2, r2 = 0, s2 = 0;
     for (int k = 0; k < total2; k++) {
         int64_t n = k < ne ? ext[k] : (int64_t)(next() >> 1) * ((next() & 1) ? 1 : -1);
         if (n == INT64_MIN) n = -INT64_MAX;
@@ -82,7 +88,13 @@ int main(void) {
         double ref = exact(n, &t, q);
         r2 += yr == ref;
         s2 += ys == ref;
+        b_n[k] = n; b_x[k] = x; b_ys[k] = ys; b_yr[k] = yr;
     }
+    /* lote: o mesmo resultado, bit a bit, que a chamada por elemento */
+    snam_conj_n(b_x, b_bs, TOTAL2);
+    snam_conj_ratio_n(b_n, b_br, TOTAL2);
+    CHECK(memcmp(b_bs, b_ys, sizeof b_ys) == 0);
+    CHECK(memcmp(b_br, b_yr, sizeof b_yr) == 0);
     printf("lote 2 (64 bits): estrito %d/%d, racional %d/%d\n", s2, total2, r2, total2);
     CHECK(r2 == total2);
 

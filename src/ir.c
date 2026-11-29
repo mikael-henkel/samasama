@@ -280,6 +280,15 @@ void snam_ir_contract_fma(snam_ir *ir) {
     if (!hash_grow(ir)) fail(ir, SNAM_ENOMEM);
 }
 
+void snam_ir_emit_wrappers(FILE *f, const snam_ir *ir, const char *name, const char *in_type) {
+    fprintf(f, "}\n\n"
+               "void %s(const %s *restrict in, double *restrict out)\n{\n"
+               "    %s_one(in, out);\n}\n\n"
+               "void %s_n(const %s *restrict in, double *restrict out, size_t count)\n{\n"
+               "    for (size_t i = 0; i < count; i++) %s_one(in + i * %u, out + i * %u);\n}\n",
+            name, in_type, name, name, in_type, name, ir->ninputs, ir->noutputs);
+}
+
 unsigned char *snam_ir_live_nodes(const snam_ir *ir) {
     unsigned char *live = calloc(ir->n ? ir->n : 1, sizeof *live);
     if (!live) return NULL;

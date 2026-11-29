@@ -74,7 +74,9 @@ void snam_ir_contract_fma(snam_ir *ir);
  * a partir das saídas. */
 snam_status snam_ir_eval(const snam_ir *ir, const snam_num *in, snam_num *out);
 
-/* Emite  void name(const double *restrict in, double *restrict out)  em C99.
+/* Emite  void name(const double *restrict in, double *restrict out)  em C99,
+ * e  void name_n(const double *in, double *out, size_t count)  para lotes
+ * contíguos (in avança ninputs e out avança noutputs por elemento).
  * Constantes saem como literais hexadecimais com arredondamento correto.
  * Uma constante que não cabe em f64 finito devolve SNAM_ERANGE.
  * Só emite nós alcançáveis a partir das saídas. */
@@ -85,7 +87,8 @@ snam_status snam_ir_emit_c(const snam_ir *ir, FILE *f, const char *name, snam_fp
  *
  * Declara que a entrada index é um inteiro em [lo, hi]. Com todas as entradas
  * vivas declaradas e todas as constantes racionais, snam_ir_emit_c_ratio
- * emite  void name(const int64_t *restrict in, double *restrict out)  que
+ * emite  void name(const int64_t *restrict in, double *restrict out)  e a
+ * versão em lote  name_n(in, out, count), que
  * calcula cada saída como numerador inteiro sobre um denominador fixo e só
  * arredonda uma vez, no fim. Uma análise de intervalos exata prova que nenhum
  * intermediário passa de 128 bits; cada nó usa int64 quando a faixa permite.

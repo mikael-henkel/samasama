@@ -155,8 +155,8 @@ snam_status snam_ir_emit_c_ratio(const snam_ir *ir, FILE *f, const char *name) {
         fprintf(f, "/* Gerado pelo SNAM (modo racional). Não edite.\n"
                    " * Cada t é um inteiro exato; o valor real do nó é t/D. Só a saída\n"
                    " * arredonda, uma vez, com snam_rt_q_to_f64. */\n"
-                   "#include <stdint.h>\n#include \"snam/rt.h\"\n\n"
-                   "void %s(const int64_t *restrict in, double *restrict out)\n{\n", name);
+                   "#include <stddef.h>\n#include <stdint.h>\n#include \"snam/rt.h\"\n\n"
+                   "static inline void %s_one(const int64_t *restrict in, double *restrict out)\n{\n", name);
         for (uint32_t i = 0; i < ir->n; i++) {
             if (!live[i]) continue;
             const snam_node *nd = &ir->nodes[i];
@@ -205,7 +205,7 @@ snam_status snam_ir_emit_c_ratio(const snam_ir *ir, FILE *f, const char *name) {
             print_u(f, R[o].d);
             fprintf(f, ");\n");
         }
-        fprintf(f, "}\n");
+        snam_ir_emit_wrappers(f, ir, name, "int64_t");
     }
 
     for (uint32_t i = 0; i < ir->n; i++) if (live[i]) mpz_clears(R[i].d, R[i].lo, R[i].hi, NULL);

@@ -16,7 +16,10 @@
 #include <mpfr.h>
 
 /* x87 (FLT_EVAL_METHOD 2) avalia em precisão estendida e quebra o contrato. */
-_Static_assert(FLT_EVAL_METHOD == 0, "SNAM exige FLT_EVAL_METHOD == 0 (use SSE2)");
+/* 16 (GCC em modo GNU com AVX-512 FP16) só muda _Float16; float e double
+   continuam como em 0. */
+_Static_assert(FLT_EVAL_METHOD == 0 || FLT_EVAL_METHOD == 16,
+               "SNAM exige FLT_EVAL_METHOD 0 ou 16 (use SSE2)");
 
 #ifndef SNAM_ROUND_MAX_PREC
 #define SNAM_ROUND_MAX_PREC 65536

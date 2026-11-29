@@ -6,8 +6,10 @@
  *   estrito  código gerado pelo SNAM, f64 estrito (o IR já eliminou o produto)
  *   racional código gerado pelo SNAM, numerador inteiro e um arredondamento
  *   manual   fórmula inteira escrita à mão, com a mesma projeção em f64
+ *   *_n      versão em lote gerada (laço no mesmo arquivo do corpo)
  *
- *   bench_conj [--small]   --small usa |n| < 2^53 (x exato em double)
+ *   bench_conj [--small|--tiny]   --small usa |n| < 2^53 (x exato em double);
+ *                                 --tiny usa |n| < 2^50 (numerador < 2^53)
  */
 #define _POSIX_C_SOURCE 199309L
 #include <math.h>
@@ -20,6 +22,8 @@
 
 void snam_conj(const double *restrict in, double *restrict out);
 void snam_conj_ratio(const int64_t *restrict in, double *restrict out);
+void snam_conj_n(const double *restrict in, double *restrict out, size_t count);
+void snam_conj_ratio_n(const int64_t *restrict in, double *restrict out, size_t count);
 
 #define N 2048
 static int64_t ns[N];
@@ -59,6 +63,8 @@ __attribute__((noinline)) static void run_integer(ratio_fn kernel) {
     for (int i = 0; i < N; i++) kernel(&ns[i], &out[i]);
 }
 __attribute__((noinline)) static void run_ratio(void) { run_integer(generated_kernel); }
+__attribute__((noinline)) static void run_strict_n(void) { snam_conj_n(xs, out, N); }
+__attribute__((noinline)) static void run_ratio_n(void) { snam_conj_ratio_n(ns, out, N); }
 __attribute__((noinline)) static void run_manual(void) { run_integer(manual_kernel); }
 
 static int measure(const char *name, void (*fn)(void)) {
@@ -72,12 +78,13 @@ static int measure(const char *name, void (*fn)(void)) {
     qsort(s, 7, sizeof *s, cmpd);
     int same = 0;
     for (int i = 0; i < N; i++) same += memcmp(&out[i], &ref[i], sizeof out[i]) == 0;
-    printf("%-9s %7.3f ns/expr   bit a bit %4d/%d\n", name, s[3], same, N);
+    printf("%-11s %7.3f ns/expr   bit a bit %4d/%d\n", name, s[3], same, N);
     return same;
 }
 
 int main(int argc, char **argv) {
     int small = argc > 1 && strcmp(argv[1], "--small") == 0;
+    int tiny = argc > 1 && strcmp(argv[1], "--tiny") == 0;
     uint64_t lcg = 42;
     snam_num t;
     snam_num_init(&t);
@@ -86,7 +93,8 @@ int main(int argc, char **argv) {
     snam_status status = SNAM_OK;
     for (int i = 0; i < N; i++) {
         lcg = lcg * 6364136223846793005ull + 1442695040888963407ull;
-        int64_t n = small ? (int64_t)(lcg >> 11) - (int64_t)(1ull << 52)
+        int64_t n = tiny ? (int64_t)(lcg >> 13) - (int64_t)(1ull << 50)
+                  : small ? (int64_t)(lcg >> 11) - (int64_t)(1ull << 52)
                           : (int64_t)(lcg >> 1) * ((lcg >> 7) & 1 ? 1 : -1);
         ns[i] = n;
         xs[i] = ldexp((double)n, -27);
@@ -108,12 +116,14 @@ int main(int argc, char **argv) {
         return EXIT_FAILURE;
     }
 
-    printf("conjugados, %s\n", small ? "|n| < 2^53" : "n de 64 bits");
+    printf("conjugados, %s\n", tiny ? "|n| < 2^50" : small ? "|n| < 2^53" : "n de 64 bits");
     measure("ingenuo", run_naive);
     measure("estrito", run_strict);
+    measure("estrito_n", run_strict_n);
     const int generated = measure("racional", run_ratio);
+    const int batch = measure("racional_n", run_ratio_n);
     const int manual = measure("manual", run_manual);
-    if (generated != N || manual != N) {
+    if (generated != N || manual != N || batch != N) {
         fputs("um caminho racional divergiu da referência exata\n", stderr);
         return EXIT_FAILURE;
     }

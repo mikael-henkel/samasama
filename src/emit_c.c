@@ -32,7 +32,8 @@ snam_status snam_ir_emit_c(const snam_ir *ir, FILE *f, const char *name, snam_fp
                " * /fp:precise no MSVC): o GCC usa -ffp-contract=fast por padrão e\n"
                " * mudaria os arredondamentos. FMA explícita usa fma() de <math.h>. */\n");
     if (uses_fma) fprintf(f, "#include <math.h>\n");
-    fprintf(f, "\nvoid %s(const double *restrict in, double *restrict out)\n{\n", name);
+    fprintf(f, "#include <stddef.h>\n");
+    fprintf(f, "\nstatic inline void %s_one(const double *restrict in, double *restrict out)\n{\n", name);
     for (uint32_t i = 0; i < ir->n; i++) {
         if (!live[i]) continue;
         const snam_node *n = &ir->nodes[i];
@@ -53,7 +54,7 @@ snam_status snam_ir_emit_c(const snam_ir *ir, FILE *f, const char *name, snam_fp
         }
     }
     for (uint32_t k = 0; k < ir->noutputs; k++) fprintf(f, "    out[%u] = t%u;\n", k, ir->outputs[k]);
-    fprintf(f, "}\n");
+    snam_ir_emit_wrappers(f, ir, name, "double");
     free(constants);
     free(live);
     return SNAM_OK;

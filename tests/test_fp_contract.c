@@ -12,7 +12,7 @@
 double snam_probe_mul_add(double a, double b, double c);
 
 int main(void) {
-    CHECK(FLT_EVAL_METHOD == 0);
+    CHECK(FLT_EVAL_METHOD == 0 || FLT_EVAL_METHOD == 16);
     volatile double a = 1.0 + 0x1p-27;
     double p = a * a;                              /* fl(a·a) = 1 + 2^-26 */
     double r = snam_probe_mul_add(a, a, -p);

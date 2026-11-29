@@ -5,7 +5,8 @@
  * snam_rt_q_to_f64(num, den): arredondamento correto (para o mais próximo,
  * empate para o par) de num/den para double, com |num| ≤ 2^127 e
  * 1 ≤ den < 2^127. Uma razão não nula fica na faixa normal de double.
- * Requer IEEE 754 binary64 e FE_TONEAREST.
+ * Requer IEEE 754 binary64 e FE_TONEAREST. FLT_EVAL_METHOD pode ser 0 ou 16
+ * (16 aparece no GCC em modo GNU com AVX-512 FP16 e só afeta _Float16).
  */
 #ifndef SNAM_RT_H
 #define SNAM_RT_H
@@ -20,7 +21,8 @@
 
 _Static_assert(FLT_RADIX == 2 && DBL_MANT_DIG == 53 && DBL_MIN_EXP == -1021 &&
                DBL_MAX_EXP == 1024 &&
-               sizeof(double) == sizeof(uint64_t) && FLT_EVAL_METHOD == 0,
+               sizeof(double) == sizeof(uint64_t) &&
+               (FLT_EVAL_METHOD == 0 || FLT_EVAL_METHOD == 16),
                "SNAM exige binary64 sem precisão intermediária estendida");
 
 __extension__ typedef __int128 snam_i128;
@@ -97,62 +99,67 @@ static inline double snam_rt_q_exact(snam_u128 a, snam_u128 den, int neg) {
 }
 
 /*
- * den ≤ 2^53 (o caso comum: denominador constante pequeno). Estima
- * y = m·2^k com o recíproco em double e calcula o resto exato
- * R = a − y·d em inteiros (uma multiplicação, sem divisão de 128 bits).
- * O número de ulps a corrigir sai de comparações de 2R com ±U e ±3U,
- * U = d·2^k, sem desvios. Casos raros (troca de binada, estimativa a mais
- * de 2 ulp, perto de 2^127) usam a divisão inteira exata.
+ * den ≤ 2^53 (o caso comum: denominador constante pequeno), num ≠ 0.
+ *
+ * 1. Estima y ≈ |num|/den em double, sem desvios: |num| vai por conversões
+ *    com sinal (a conversão de uint64 sem sinal tem um desvio no bit 63, que
+ *    erra a previsão metade das vezes com dados aleatórios).
+ * 2. y = m·2^k. O resto exato R = |num|·2^-k − m·den sai de uma
+ *    multiplicação 64×64→128 e um deslocamento; não há divisão inteira.
+ * 3. A estimativa tem erro relativo ≤ ~5·2^-53, logo |y − x| ≤ 5 ulp: R cabe
+ *    com folga em int64 (|2R| ≤ 10·den < 2^57) e o passo de correção
+ *    (−2…+2 ulp) sai de quatro comparações de 2R com ±U e ±3U, U = den.
+ * Casos raros vão para snam_rt_q_exact: empate exato, estimativa a mais de
+ * 2,5 ulp, troca de binada, x ≥ 2^52 (k ≥ 0).
+ *
+ * |num|·2^-k ≈ m·den < 2^107: o deslocamento não estoura.
  */
-static inline __attribute__((always_inline)) double snam_rt_q_small_den(snam_u128 a, uint64_t d, int neg) {
-    uint64_t ah = (uint64_t)(a >> 64), al = (uint64_t)a;
-    double ad = (double)ah * 0x1p64 + (double)al;
-    /* d é constante no código gerado: 1/d vira literal e sai a divisão.
-       O erro extra (< 1 ulp) é absorvido pela correção abaixo. */
-    double y = ad * (1.0 / (double)d);
+static inline __attribute__((always_inline)) double snam_rt_q_small_den(snam_i128 num, uint64_t d) {
+    /* sinal sem desvio: com dados de sinal aleatório, um desvio aqui erra a
+       previsão metade das vezes e custa mais que o resto da função */
+    const snam_u128 smask = (snam_u128)(num >> 127);          /* 0 ou ~0 */
+    const snam_u128 a = ((snam_u128)num ^ smask) - smask;
+    const uint64_t sbit = (uint64_t)smask & (1ull << 63);
+    const int neg = sbit != 0;
+    const uint64_t ah = (uint64_t)(a >> 64), al = (uint64_t)a;   /* ah < 2^63 */
+    /* Só conversões com sinal: al vai em duas metades (bit 0 à parte). */
+    const double approx = (double)(int64_t)ah * 0x1p64 + ((double)(int64_t)(al >> 1) * 2.0 + (double)(al & 1));
+    /* d é constante no código gerado: 1/d vira literal e some a divisão. */
+    const double y = approx * (1.0 / (double)d);
     uint64_t bits;
     memcpy(&bits, &y, sizeof bits);
-    uint64_t m = (bits & ((1ull << 52) - 1)) | (1ull << 52);
-    int k = (int)(bits >> 52) - 1075;
-    snam_u128 md = (snam_u128)m * d;                /* < 2^106 */
-    /* Resto escalado R = a·2^-k − m·d em unidades de U = d (k < 0, o caso
-       comum) ou R = a − m·d·2^k com U = d·2^k (k ≥ 0). |R| ≤ ~2U, então no
-       caso comum tudo cabe em int64 e as comparações são baratas. */
-    int64_t r2, u;
-    if (__builtin_expect(k < 0, 1)) {
-        if (__builtin_expect(snam_rt_bitlen(a) - k > 125, 0)) return snam_rt_q_exact(a, d, neg);
-        snam_i128 R = (snam_i128)(a << -k) - (snam_i128)md;
-        if (__builtin_expect(R > ((snam_i128)1 << 60) || R < -((snam_i128)1 << 60), 0))
-            return snam_rt_q_exact(a, d, neg);
-        r2 = (int64_t)R * 2;
-        u = (int64_t)d;
-    } else {
-        /* x ≥ 2^52: raro neste uso */
-        return snam_rt_q_exact(a, d, neg);
-    }
-    int64_t u3 = 3 * u;
-    int step = (r2 > u) + (r2 > u3) - (r2 < -u) - (r2 < -u3);
-    uint64_t m2 = m + (uint64_t)(int64_t)step;
-    /* Empates exatos usam o desempate para o par no caminho exato. */
-    int tie = (r2 == u) | (r2 == -u) | (r2 == u3) | (r2 == -u3);
-    /* Na base de uma binada, a distância ao vizinho inferior é U/2.
-       Um resto negativo exige a comparação exata mesmo quando step == 0. */
-    int bad = tie | (r2 > 5 * u) | (r2 < -5 * u) | (m2 >= (1ull << 53)) | (m2 < (1ull << 52)) |
-              ((m == (1ull << 52)) & (r2 < 0));
+    const uint64_t m = (bits & ((1ull << 52) - 1)) | (1ull << 52);
+    const int k = (int)(bits >> 52) - 1075;
+    /* x ≥ 2^52 (k ≥ 0) é raro aqui: o caminho exato resolve. */
+    if (__builtin_expect(k >= 0, 0)) return snam_rt_q_exact(a, d, neg);
+    const snam_u128 md = (snam_u128)m * d;
+    const int64_t r2 = (int64_t)((a << -k) - md) * 2;       /* 2R, exato */
+    const int64_t u = (int64_t)d, u3 = 3 * (int64_t)d;
+    const int step = (r2 > u) + (r2 > u3) - (r2 < -u) - (r2 < -u3);
+    const uint64_t m2 = m + (uint64_t)(int64_t)step;
+    const int64_t ar2 = r2 < 0 ? -r2 : r2;
+    /* empate exato (2R = ±U ou ±3U), estimativa longe demais, troca de
+       binada ou base de binada com resto negativo (vizinho a U/2) */
+    const int bad = (ar2 == u) | (ar2 == u3) | (ar2 > 5 * (int64_t)d) |
+                    ((m2 - (1ull << 52)) >= (1ull << 52)) | ((m == (1ull << 52)) & (r2 < 0));
     if (__builtin_expect(bad, 0)) return snam_rt_q_exact(a, d, neg);
-    return snam_rt_make(m2, k, neg);
+    const uint64_t out = sbit | ((uint64_t)(k + 52 + 1023) << 52) | (m2 & ((1ull << 52) - 1));
+    double r;
+    memcpy(&r, &out, sizeof r);
+    return r;
 }
 
 static inline __attribute__((always_inline)) double snam_rt_q_to_f64(snam_i128 num, snam_u128 den) {
-    if (num == 0) return 0.0;
-    int neg = num < 0;
-    snam_u128 a = neg ? (snam_u128)0 - (snam_u128)num : (snam_u128)num;
-    /* Caminho rápido: os dois exatos em double, uma divisão IEEE. */
-    if (a <= ((snam_u128)1 << 53) && den <= ((snam_u128)1 << 53)) {
-        double r = (double)(uint64_t)a / (double)(uint64_t)den;
-        return neg ? -r : r;
+    if (__builtin_expect(num == 0, 0)) return 0.0;
+    if (den <= ((snam_u128)1 << 53)) {
+        /* |num| ≤ 2^53: os dois são exatos em double e uma divisão IEEE já
+           arredonda certo. Com dados homogêneos este desvio é bem previsto. */
+        if ((snam_u128)(num + ((snam_i128)1 << 53)) <= ((snam_u128)1 << 54))
+            return (double)(int64_t)num / (double)(uint64_t)den;
+        return snam_rt_q_small_den(num, (uint64_t)den);
     }
-    if (den <= ((snam_u128)1 << 53)) return snam_rt_q_small_den(a, (uint64_t)den, neg);
+    const int neg = num < 0;
+    const snam_u128 a = neg ? (snam_u128)0 - (snam_u128)num : (snam_u128)num;
     return snam_rt_q_exact(a, den, neg);
 }
 
