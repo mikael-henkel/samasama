@@ -113,6 +113,45 @@ int main(void) {
         }
         mpz_clears(z, t, NULL);
     }
+    /* Caminho double-double: 2^53 < |num| < 2^104, perto de pontos médios
+       e em empates exatos (δ = 0 com num múltiplo exato). */
+    {
+        mpz_t z;
+        mpz_init(z);
+        for (int it = 0; it < 300000; it++) {
+            int dbits = 1 + (int)(rnd() % 53);
+            uint64_t dm = (uint64_t)rbits(dbits);
+            if (!dm) dm = 1;
+            if (rnd() % 4 == 0) dm = 3ull << (rnd() % 50);
+            uint64_t m = (1ull << 52) | (rnd() >> 12);
+            int pick = (int)(rnd() % 8);
+            if (pick == 0) m = 1ull << 52;
+            if (pick == 1) m = (1ull << 53) - 1;
+            int target = 54 + (int)(rnd() % 50);           /* bits de num */
+            int k = target - dbits - 53;
+            if (k >= 0) k = -1;
+            if (k < -60) k = -60;
+            mpz_set_ui(z, (unsigned long)dm);
+            mpz_mul_ui(z, z, (unsigned long)(2 * m + 1));
+            if (rnd() & 1) mpz_fdiv_q_2exp(z, z, (unsigned long)(1 - k));
+            else mpz_cdiv_q_2exp(z, z, (unsigned long)(1 - k));
+            if (rnd() % 4) { mpz_add_ui(z, z, 3); mpz_sub_ui(z, z, (unsigned long)(rnd() % 7)); }
+            if (mpz_sgn(z) <= 0 || mpz_sizeinbase(z, 2) > 126) continue;
+            uint64_t w[2] = {0, 0};
+            size_t cnt = 0;
+            mpz_export(w, &cnt, -1, sizeof w[0], 0, 0, z);
+            snam_i128 num = (snam_i128)(((snam_u128)w[1] << 64) | w[0]);
+            if (rnd() & 1) num = -num;
+            double got = snam_rt_q_to_f64(num, dm), want = ref(num, dm);
+            total++;
+            if (got != want) {
+                if (bad < 10) fprintf(stderr, "dd: d=%llu m=%llu k=%d: %a != %a\n",
+                                      (unsigned long long)dm, (unsigned long long)m, k, got, want);
+                bad++;
+            }
+        }
+        mpz_clear(z);
+    }
     printf("rt: %ld/%ld iguais ao MPFR\n", total - bad, total);
     CHECK(bad == 0);
     mpfr_free_cache();

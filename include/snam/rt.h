@@ -149,6 +149,75 @@ static inline __attribute__((always_inline)) double snam_rt_q_small_den(snam_i12
     return r;
 }
 
+/*
+ * Caminho em double-double para 2^53 < |num| < 2^104 e den ≤ 2^53.
+ *
+ * 1. num = H·2^53 + L com H = num >> 53 (com sinal) e L ∈ [0, 2^53): os dois
+ *    são exatos em double. Um Fast2Sum dá num = s + e exatamente.
+ * 2. 1/den = ih + il com erro relativo ~2^-106; com den constante os dois
+ *    viram literais. y = RN(s·ih + (s·il + e·ih)), com s·ih exato (FMA ou
+ *    produto de Dekker), tem erro relativo ~2^-104 antes do último
+ *    arredondamento: y já é o double correto, salvo quando x cai a ~2^-51
+ *    ulp de um ponto médio.
+ * 3. Confirmação exata em inteiros de 64 bits: y = ±m·2^k com k < 0 e
+ *    R = num·2^-k − (±m)·den. y está certo se |2R| < den. Como |R| ≤ ~den/2,
+ *    a conta módulo 2^64 é exata.
+ * Empate (|2R| = den), base de binada (m = 2^52) e |y| ≥ 2^52 vão para
+ * snam_rt_q_small_den.
+ *
+ * Sem FMA o produto exato usa a divisão de Veltkamp. Isso só é seguro onde o
+ * compilador não pode contrair a·b + c numa FMA, e no x86-64 sem __FMA__ não
+ * há instrução para isso. Em outras arquiteturas sem FMA declarada fica o
+ * caminho inteiro.
+ */
+#if defined(__FMA__) || defined(__ARM_FEATURE_FMA) || defined(__FP_FAST_FMA)
+#define SNAM_RT_DD 1
+#define SNAM_RT_DD_FMA 1
+#elif defined(__x86_64__) || defined(__i386__)
+#define SNAM_RT_DD 1
+#endif
+
+#ifdef SNAM_RT_DD
+static inline __attribute__((always_inline)) double snam_rt_q_dd(snam_i128 num, uint64_t d) {
+    const double dd = (double)d;
+    const double ih = 1.0 / dd;
+    const uint64_t nl = (uint64_t)num;
+    const int64_t H = (int64_t)(num >> 53);               /* |H| < 2^52 */
+    const double hd = (double)H, ld = (double)(int64_t)(nl & ((1ull << 53) - 1));
+    const double A = hd * 0x1p53;                           /* exato */
+    const double s = A + ld;
+    const double e = ld - (s - A);                          /* Fast2Sum: |A| ≥ ld ou A = 0 */
+#ifdef SNAM_RT_DD_FMA
+    const double il = __builtin_fma(-ih, dd, 1.0) / dd;    /* resto exato do 1/d */
+    const double y = __builtin_fma(s, ih, __builtin_fma(s, il, e * ih));
+#else
+    const double C = 134217729.0;                           /* 2^27 + 1 */
+    const double dc = dd * C, dh = dc - (dc - dd), dl = dd - dh;
+    const double ic = ih * C, ihh = ic - (ic - ih), ihl = ih - ihh;
+    /* 1 − ih·d exato (Dekker) e il = esse resto / d */
+    const double pq = ih * dd;
+    const double pqe = ((ihh * dh - pq) + ihh * dl + ihl * dh) + ihl * dl;
+    const double il = ((1.0 - pq) - pqe) / dd;
+    /* s·ih = p + pe exato */
+    const double p = s * ih;
+    const double sc = s * C, sh = sc - (sc - s), sl = s - sh;
+    const double pe = ((sh * ihh - p) + sh * ihl + sl * ihh) + sl * ihl;
+    const double y = p + (pe + (s * il + e * ih));
+#endif
+    uint64_t bits;
+    memcpy(&bits, &y, sizeof bits);
+    const uint64_t mant = bits & ((1ull << 52) - 1);
+    const int ex = (int)((bits >> 52) & 0x7ff);
+    const int64_t sg = (int64_t)bits >> 63;                /* 0 ou −1 */
+    const uint64_t ms = ((mant | (1ull << 52)) ^ (uint64_t)sg) - (uint64_t)sg;
+    const unsigned sh2 = (unsigned)(1075 - ex) & 63;
+    const uint64_t r2 = ((nl << sh2) - ms * d) * 2;        /* 2R mod 2^64 */
+    const int bad = (ex >= 1075) | (mant == 0) | ((r2 + (d - 1)) >= 2 * d - 1);
+    if (__builtin_expect(bad, 0)) return snam_rt_q_small_den(num, d);
+    return y;
+}
+#endif
+
 static inline __attribute__((always_inline)) double snam_rt_q_to_f64(snam_i128 num, snam_u128 den) {
     if (__builtin_expect(num == 0, 0)) return 0.0;
     if (den <= ((snam_u128)1 << 53)) {
@@ -156,6 +225,10 @@ static inline __attribute__((always_inline)) double snam_rt_q_to_f64(snam_i128 n
            arredonda certo. Com dados homogêneos este desvio é bem previsto. */
         if ((snam_u128)(num + ((snam_i128)1 << 53)) <= ((snam_u128)1 << 54))
             return (double)(int64_t)num / (double)(uint64_t)den;
+#ifdef SNAM_RT_DD
+        if ((uint64_t)((uint64_t)(num >> 64) + (1ull << 40)) < (1ull << 41))  /* |num| < 2^104 */
+            return snam_rt_q_dd(num, (uint64_t)den);
+#endif
         return snam_rt_q_small_den(num, (uint64_t)den);
     }
     const int neg = num < 0;

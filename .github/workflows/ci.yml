@@ -11,9 +11,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: gcc-release,  cc: gcc,   type: Release, sanitize: OFF }
-          - { name: clang-release, cc: clang, type: Release, sanitize: OFF }
-          - { name: gcc-asan,     cc: gcc,   type: Debug,   sanitize: ON }
+          - { name: gcc-release,  cc: gcc,   type: Release, sanitize: OFF, cflags: '' }
+          - { name: clang-release, cc: clang, type: Release, sanitize: OFF, cflags: '' }
+          - { name: gcc-asan,     cc: gcc,   type: Debug,   sanitize: ON,  cflags: '' }
+          # caminho com FMA do rt.h (x86-64-v3: AVX2 + FMA)
+          - { name: clang-fma,    cc: clang, type: Release, sanitize: OFF, cflags: '-march=x86-64-v3' }
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v5
@@ -22,6 +24,7 @@ jobs:
       - name: Configurar
         env:
           CC: ${{ matrix.cc }}
+          CFLAGS: ${{ matrix.cflags }}
         run: >
           cmake -S . -B build -G Ninja
           -DCMAKE_BUILD_TYPE=${{ matrix.type }}

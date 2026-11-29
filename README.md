@@ -18,7 +18,11 @@ Motor de aritmética simbólica exata + IR + gerador de código, em C11.
   - **racional**: entradas inteiras com faixa declarada, numerador inteiro
     exato sobre denominador fixo e um único arredondamento no fim. Uma análise
     de intervalos prova que nada passa de 128 bits (senão o modo é recusado).
-    O runtime fica em `include/snam/rt.h`, só cabeçalho.
+    O runtime fica em `include/snam/rt.h`, só cabeçalho. A conversão final
+    usa double-double e confirma o resultado com uma conta inteira exata;
+    compile com `-march=x86-64-v3` (ou `native`) para o caminho com FMA, que
+    é cerca de 1,7× mais rápido nos numeradores de 64 bits.
+    O código gerado também traz `nome_n(in, out, count)` para lotes.
 - **Geometria**: grades triangulares, triângulo equilátero exato, mapas afins
   exatos e geração f64 por cantos.
 
