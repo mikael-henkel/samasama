@@ -8,7 +8,7 @@
  * se tudo couber em 63 bits, senão __int128; se algo passar de 127 bits, o
  * modo é recusado (SNAM_ERANGE) em vez de gerar código que estoura.
  */
-#include "snam/ir.h"
+#include "ir_internal.h"
 
 #include <stdlib.h>
 #include <gmp.h>
@@ -20,6 +20,12 @@ typedef struct {
 
 static int fits_bits(const mpz_t v, unsigned bits) { return mpz_sizeinbase(v, 2) <= bits; }
 static int range_fits(const mpz_t lo, const mpz_t hi, unsigned bits) { return fits_bits(lo, bits) && fits_bits(hi, bits); }
+
+static void set_i64(mpz_t out, int64_t value) {
+    uint64_t magnitude = value < 0 ? 0 - (uint64_t)value : (uint64_t)value;
+    mpz_import(out, 1, 1, sizeof magnitude, 0, 0, &magnitude);
+    if (value < 0) mpz_neg(out, out);
+}
 
 /* [lo, hi] = [alo, ahi] · f, f > 0 */
 static void scale(mpz_t lo, mpz_t hi, const mpz_t alo, const mpz_t ahi, const mpz_t f) {
@@ -71,20 +77,10 @@ static void print_term(FILE *f, const snam_ir *ir, const rinfo *R, uint32_t k, c
 
 snam_status snam_ir_emit_c_ratio(const snam_ir *ir, FILE *f, const char *name) {
     if (ir->err) return ir->err;
-    uint32_t n = ir->n ? ir->n : 1;
-    unsigned char *live = calloc(n, 1);
-    rinfo *R = calloc(n, sizeof *R);
+    unsigned char *live = snam_ir_live_nodes(ir);
+    rinfo *R = calloc(ir->n ? ir->n : 1, sizeof *R);
     if (!live || !R) { free(live); free(R); return SNAM_ENOMEM; }
-    for (uint32_t k = 0; k < ir->noutputs; k++) live[ir->outputs[k]] = 1;
-    for (uint32_t i = ir->n; i-- > 0;) {
-        if (!live[i]) continue;
-        const snam_node *nd = &ir->nodes[i];
-        if (nd->op == SNAM_OP_CONST || nd->op == SNAM_OP_INPUT) continue;
-        if (nd->a != SNAM_REF_NONE) live[nd->a] = 1;
-        if (nd->b != SNAM_REF_NONE) live[nd->b] = 1;
-        if (nd->c != SNAM_REF_NONE) live[nd->c] = 1;
-    }
-    for (uint32_t i = 0; i < ir->n; i++) { mpz_inits(R[i].d, R[i].lo, R[i].hi, NULL); R[i].wide = 0; }
+    for (uint32_t i = 0; i < ir->n; i++) if (live[i]) mpz_inits(R[i].d, R[i].lo, R[i].hi, NULL);
 
     mpz_t L, fa, fb, alo, ahi, blo, bhi, p[4];
     mpz_inits(L, fa, fb, alo, ahi, blo, bhi, p[0], p[1], p[2], p[3], NULL);
@@ -103,12 +99,13 @@ snam_status snam_ir_emit_c_ratio(const snam_ir *ir, FILE *f, const char *name) {
             mpz_set(r->d, mpq_denref(q));
             mpz_set(r->lo, mpq_numref(q));
             mpz_set(r->hi, mpq_numref(q));
+            r->wide = !fits_bits(r->lo, 63);
             break;
         case SNAM_OP_INPUT:
             if (nd->aux >= ir->in_cap || !ir->in_has[nd->aux]) { s = SNAM_EINVAL; break; }
             mpz_set_ui(r->d, 1);
-            mpz_set_si(r->lo, (long)ir->in_lo[nd->aux]);
-            mpz_set_si(r->hi, (long)ir->in_hi[nd->aux]);
+            set_i64(r->lo, ir->in_lo[nd->aux]);
+            set_i64(r->hi, ir->in_hi[nd->aux]);
             break;
         case SNAM_OP_NEG:
             mpz_set(r->d, R[nd->a].d);
@@ -211,7 +208,7 @@ snam_status snam_ir_emit_c_ratio(const snam_ir *ir, FILE *f, const char *name) {
         fprintf(f, "}\n");
     }
 
-    for (uint32_t i = 0; i < ir->n; i++) mpz_clears(R[i].d, R[i].lo, R[i].hi, NULL);
+    for (uint32_t i = 0; i < ir->n; i++) if (live[i]) mpz_clears(R[i].d, R[i].lo, R[i].hi, NULL);
     mpz_clears(L, fa, fb, alo, ahi, blo, bhi, p[0], p[1], p[2], p[3], NULL);
     mpq_clear(q);
     free(live);

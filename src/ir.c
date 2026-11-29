@@ -1,10 +1,16 @@
 /* SNAM IR — construção com dobra exata, reuso de nós e avaliação exata. */
-#include "snam/ir.h"
+#include "ir_internal.h"
 
 #include <stdlib.h>
 #include <string.h>
 
 static void fail(snam_ir *ir, snam_status s) { if (!ir->err) ir->err = s; }
+
+static int valid_ref(snam_ir *ir, snam_ref ref) {
+    if (ref < ir->n) return 1;
+    fail(ir, SNAM_EINVAL);
+    return 0;
+}
 
 void snam_ir_init(snam_ir *ir) { memset(ir, 0, sizeof *ir); }
 
@@ -25,7 +31,11 @@ void snam_ir_input_range(snam_ir *ir, uint32_t index, int64_t lo, int64_t hi) {
     if (lo > hi) { fail(ir, SNAM_EINVAL); return; }
     if (index >= ir->in_cap) {
         uint32_t cap = ir->in_cap ? ir->in_cap : 8;
-        while (cap <= index) cap *= 2;
+        while (cap <= index) {
+            if (cap > UINT32_MAX / 2) { fail(ir, SNAM_ERANGE); return; }
+            cap *= 2;
+        }
+        if ((uint64_t)cap * sizeof(int64_t) > SIZE_MAX) { fail(ir, SNAM_ERANGE); return; }
         int64_t *l = realloc(ir->in_lo, cap * sizeof *l);
         if (l) ir->in_lo = l;
         int64_t *h = realloc(ir->in_hi, cap * sizeof *h);
@@ -108,7 +118,7 @@ static snam_ref intern(snam_ir *ir, snam_node n) {
 }
 
 static const snam_num *cval(const snam_ir *ir, snam_ref r) {
-    if (r == SNAM_REF_NONE || ir->nodes[r].op != SNAM_OP_CONST) return NULL;
+    if (ir->nodes[r].op != SNAM_OP_CONST) return NULL;
     return &ir->consts[ir->nodes[r].aux];
 }
 
@@ -144,6 +154,8 @@ snam_ref snam_ir_const_q(snam_ir *ir, long num, unsigned long den) {
 }
 
 snam_ref snam_ir_input(snam_ir *ir, uint32_t index) {
+    if (ir->err) return SNAM_REF_NONE;
+    if (index == UINT32_MAX) { fail(ir, SNAM_ERANGE); return SNAM_REF_NONE; }
     if (index >= ir->ninputs) ir->ninputs = index + 1;
     return intern(ir, (snam_node){SNAM_OP_INPUT, SNAM_REF_NONE, SNAM_REF_NONE, SNAM_REF_NONE, index});
 }
@@ -174,7 +186,7 @@ static int is_q(const snam_num *v, long q) {
    contrato do IR (ver docs, risco R6). */
 
 snam_ref snam_ir_add(snam_ir *ir, snam_ref a, snam_ref b) {
-    if (ir->err) return SNAM_REF_NONE;
+    if (ir->err || !valid_ref(ir, a) || !valid_ref(ir, b)) return SNAM_REF_NONE;
     const snam_num *ca = cval(ir, a), *cb = cval(ir, b);
     if (ca && cb) return fold2(ir, snam_num_add, ca, cb);
     if (is_q(ca, 0)) return b;
@@ -183,7 +195,7 @@ snam_ref snam_ir_add(snam_ir *ir, snam_ref a, snam_ref b) {
 }
 
 snam_ref snam_ir_sub(snam_ir *ir, snam_ref a, snam_ref b) {
-    if (ir->err) return SNAM_REF_NONE;
+    if (ir->err || !valid_ref(ir, a) || !valid_ref(ir, b)) return SNAM_REF_NONE;
     const snam_num *ca = cval(ir, a), *cb = cval(ir, b);
     if (ca && cb) return fold2(ir, snam_num_sub, ca, cb);
     if (is_q(cb, 0)) return a;
@@ -193,7 +205,7 @@ snam_ref snam_ir_sub(snam_ir *ir, snam_ref a, snam_ref b) {
 }
 
 snam_ref snam_ir_mul(snam_ir *ir, snam_ref a, snam_ref b) {
-    if (ir->err) return SNAM_REF_NONE;
+    if (ir->err || !valid_ref(ir, a) || !valid_ref(ir, b)) return SNAM_REF_NONE;
     const snam_num *ca = cval(ir, a), *cb = cval(ir, b);
     if (ca && cb) return fold2(ir, snam_num_mul, ca, cb);
     if (is_q(ca, 1)) return b;
@@ -205,7 +217,7 @@ snam_ref snam_ir_mul(snam_ir *ir, snam_ref a, snam_ref b) {
 }
 
 snam_ref snam_ir_neg(snam_ir *ir, snam_ref a) {
-    if (ir->err) return SNAM_REF_NONE;
+    if (ir->err || !valid_ref(ir, a)) return SNAM_REF_NONE;
     const snam_num *ca = cval(ir, a);
     if (ca) {
         snam_num r;
@@ -221,7 +233,7 @@ snam_ref snam_ir_neg(snam_ir *ir, snam_ref a) {
 }
 
 void snam_ir_output(snam_ir *ir, snam_ref r) {
-    if (ir->err || r == SNAM_REF_NONE) { fail(ir, SNAM_EINVAL); return; }
+    if (ir->err || !valid_ref(ir, r)) return;
     if (ir->noutputs == ir->outcap) {
         uint32_t cap = ir->outcap ? ir->outcap * 2 : 8;
         snam_ref *p = realloc(ir->outputs, cap * sizeof *p);
@@ -268,13 +280,31 @@ void snam_ir_contract_fma(snam_ir *ir) {
     if (!hash_grow(ir)) fail(ir, SNAM_ENOMEM);
 }
 
+unsigned char *snam_ir_live_nodes(const snam_ir *ir) {
+    unsigned char *live = calloc(ir->n ? ir->n : 1, sizeof *live);
+    if (!live) return NULL;
+    for (uint32_t k = 0; k < ir->noutputs; k++) live[ir->outputs[k]] = 1;
+    /* Os operandos sempre aparecem antes do nó que os usa. */
+    for (uint32_t i = ir->n; i-- > 0;) {
+        if (!live[i]) continue;
+        const snam_node *node = &ir->nodes[i];
+        if (node->a != SNAM_REF_NONE) live[node->a] = 1;
+        if (node->b != SNAM_REF_NONE) live[node->b] = 1;
+        if (node->c != SNAM_REF_NONE) live[node->c] = 1;
+    }
+    return live;
+}
+
 snam_status snam_ir_eval(const snam_ir *ir, const snam_num *in, snam_num *out) {
     if (ir->err) return ir->err;
+    unsigned char *live = snam_ir_live_nodes(ir);
+    if (!live) return SNAM_ENOMEM;
     snam_num *v = malloc((ir->n ? ir->n : 1) * sizeof *v);
-    if (!v) return SNAM_ENOMEM;
-    for (uint32_t i = 0; i < ir->n; i++) snam_num_init(&v[i]);
+    if (!v) { free(live); return SNAM_ENOMEM; }
+    for (uint32_t i = 0; i < ir->n; i++) if (live[i]) snam_num_init(&v[i]);
     snam_status s = SNAM_OK;
     for (uint32_t i = 0; !s && i < ir->n; i++) {
+        if (!live[i]) continue;
         const snam_node *n = &ir->nodes[i];
         switch (n->op) {
         case SNAM_OP_CONST: s = snam_num_copy(&v[i], &ir->consts[n->aux]); break;
@@ -290,8 +320,9 @@ snam_status snam_ir_eval(const snam_ir *ir, const snam_num *in, snam_num *out) {
         }
     }
     for (uint32_t k = 0; !s && k < ir->noutputs; k++) s = snam_num_copy(&out[k], &v[ir->outputs[k]]);
-    for (uint32_t i = 0; i < ir->n; i++) snam_num_clear(&v[i]);
+    for (uint32_t i = 0; i < ir->n; i++) if (live[i]) snam_num_clear(&v[i]);
     free(v);
+    free(live);
     return s;
 }
 

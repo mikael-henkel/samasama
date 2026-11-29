@@ -9,7 +9,9 @@ Motor de aritmética simbólica exata + IR + gerador de código, em C11.
   Soma, subtração, multiplicação, divisão por qualquer algébrico não nulo e
   potências inteiras (inclusive negativas).
 - **Projeção correta para f64/f32**: intervalos MPFR com precisão crescente
-  (Ziv). O resultado é sempre o binário mais próximo do valor exato.
+  (Ziv). O resultado segue o arredondamento para o mais próximo, com empate
+  para o par. A projeção retorna `SNAM_EPREC` se o intervalo ainda for
+  ambíguo no limite de precisão.
 - **IR SSA** com dobra exata de constantes, reuso de nós, contração FMA
   controlada por política, interpretador exato e dois emissores de C:
   - f64 estrito (ou com FMA explícita);
@@ -21,6 +23,22 @@ Motor de aritmética simbólica exata + IR + gerador de código, em C11.
   exatos e geração f64 por cantos.
 
 A linguagem (`.snam`) vem por cima do IR, na fase 3. Veja `examples/` e `compiler/`.
+
+## Do IR ao código C
+
+O interpretador exato e os dois emissores usam a mesma análise de
+alcançabilidade a partir das saídas do grafo. No modo racional, a faixa de
+cada entrada viva faz parte do contrato do código gerado. O chamador deve
+fornecer entradas nessas faixas e executar a projeção no modo de
+arredondamento `FE_TONEAREST`.
+
+## Geometria com buffers do chamador
+
+As funções `snam_tri_vertex_count` e `snam_tri_index_count` informam as
+capacidades em elementos. `snam_tri_write_f64_u32` preenche os buffers
+reutilizáveis e retorna um status. O limite é nível 30 para contagens e
+nível 16 para índices de 32 bits. É possível pedir só os vértices ou só os
+índices.
 
 ## Dependências
 
@@ -44,7 +62,7 @@ cmake --build build-asan -j && ctest --test-dir build-asan
 
 ./build/bench_mesh 10
 ./build/bench_num            # núcleo exato (--json para máquina)
-./build/bench_conj           # conjugados: ingênuo vs f64 estrito vs racional
+./build/bench_conj           # conjugados: ingênuo, f64 estrito, racional e controle manual
 
 # fuzzing diferencial longo: 0 iterações = usa o tempo, aqui 15 min
 ./build-asan/fuzz_diff 0 <semente> 900

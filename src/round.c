@@ -10,7 +10,9 @@
 #include "snam/num.h"
 #include "coef.h"
 
+#include <fenv.h>
 #include <float.h>
+#include <math.h>
 #include <mpfr.h>
 
 /* x87 (FLT_EVAL_METHOD 2) avalia em precisão estendida e quebra o contrato. */
@@ -108,14 +110,14 @@ static void enclose(bounds *b, const snam_num *x) {
 
 static snam_status round_to(double *od, float *of, const snam_num *x) {
     if (x->n == 0) { if (od) *od = 0.0; if (of) *of = 0.0f; return SNAM_OK; }
-    /* Caminho rápido: racional n/d com |n|, d ≤ 2^53 (2^24 para f32). Os dois
-       são exatos em ponto flutuante e a divisão IEEE arredonda corretamente. */
+    /* A divisão de operandos exatos é suficiente no modo mais próximo.
+       Outros modos usam MPFR sem alterar o ambiente do chamador. */
     if (x->n == 1 && !x->t[0].c.big && !x->t[0].m.r2 && !x->t[0].m.r3 && !x->t[0].m.pi && !x->t[0].m.e) {
         const snam_coef *c = &x->t[0].c;
         uint64_t an = abs_i64(c->n);
         int fd = !od || (an <= (1ull << 53) && c->d <= (1ull << 53));
         int ff = !of || (an <= (1ull << 24) && c->d <= (1ull << 24));
-        if (fd && ff) {
+        if (fd && ff && fegetround() == FE_TONEAREST) {
             if (od) *od = (double)c->n / (double)c->d;
             if (of) *of = (float)c->n / (float)c->d;
             return SNAM_OK;
@@ -128,13 +130,16 @@ static snam_status round_to(double *od, float *of, const snam_num *x) {
         bounds_init(&b, p);
         enclose(&b, x);
         int done = 1;
+        /* Zeros com sinais opostos ainda deixam o sinal do resultado em aberto. */
         if (od) {
             double lo = mpfr_get_d(b.slo, MPFR_RNDN), hi = mpfr_get_d(b.shi, MPFR_RNDN);
-            if (lo == hi) *od = lo; else done = 0;
+            if (lo == hi && (lo != 0.0 || !!signbit(lo) == !!signbit(hi))) *od = lo;
+            else done = 0;
         }
         if (of && done) {
             float lo = mpfr_get_flt(b.slo, MPFR_RNDN), hi = mpfr_get_flt(b.shi, MPFR_RNDN);
-            if (lo == hi) *of = lo; else done = 0;
+            if (lo == hi && (lo != 0.0f || !!signbit(lo) == !!signbit(hi))) *of = lo;
+            else done = 0;
         }
         bounds_clear(&b);
         if (done) return SNAM_OK;

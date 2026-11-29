@@ -1,25 +1,31 @@
 /* SNAM IR → C99. */
-#include "snam/ir.h"
+#include "ir_internal.h"
 
+#include <math.h>
 #include <stdlib.h>
 
 snam_status snam_ir_emit_c(const snam_ir *ir, FILE *f, const char *name, snam_fp_policy pol) {
     if (ir->err) return ir->err;
-    unsigned char *live = calloc(ir->n ? ir->n : 1, 1);
+    unsigned char *live = snam_ir_live_nodes(ir);
     if (!live) return SNAM_ENOMEM;
-    for (uint32_t k = 0; k < ir->noutputs; k++) live[ir->outputs[k]] = 1;
-    /* operandos sempre têm índice menor: uma varredura reversa basta */
+
+    double *constants = ir->nconst ? malloc(ir->nconst * sizeof *constants) : NULL;
+    if (ir->nconst && !constants) { free(live); return SNAM_ENOMEM; }
+
+    snam_status s = SNAM_OK;
     int uses_fma = 0;
-    for (uint32_t i = ir->n; i-- > 0;) {
+    for (uint32_t i = 0; !s && i < ir->n; i++) {
         if (!live[i]) continue;
         const snam_node *n = &ir->nodes[i];
-        if (n->op == SNAM_OP_CONST || n->op == SNAM_OP_INPUT) continue;
-        if (n->op == SNAM_OP_FMA) uses_fma = 1;
-        if (n->a != SNAM_REF_NONE) live[n->a] = 1;
-        if (n->b != SNAM_REF_NONE) live[n->b] = 1;
-        if (n->c != SNAM_REF_NONE) live[n->c] = 1;
+        if (n->op == SNAM_OP_CONST) {
+            s = snam_num_to_double(&constants[n->aux], &ir->consts[n->aux]);
+            if (!s && !isfinite(constants[n->aux])) s = SNAM_ERANGE;
+        } else if (n->op == SNAM_OP_FMA) {
+            if (pol == SNAM_FP_STRICT) s = SNAM_EINVAL;
+            uses_fma = 1;
+        }
     }
-    if (uses_fma && pol == SNAM_FP_STRICT) { free(live); return SNAM_EINVAL; }
+    if (s) { free(constants); free(live); return s; }
 
     fprintf(f, "/* Gerado pelo SNAM. Não edite.\n"
                " * Compile com contração de FP desligada (-ffp-contract=off no GCC/Clang,\n"
@@ -27,17 +33,14 @@ snam_status snam_ir_emit_c(const snam_ir *ir, FILE *f, const char *name, snam_fp
                " * mudaria os arredondamentos. FMA explícita usa fma() de <math.h>. */\n");
     if (uses_fma) fprintf(f, "#include <math.h>\n");
     fprintf(f, "\nvoid %s(const double *restrict in, double *restrict out)\n{\n", name);
-    snam_status s = SNAM_OK;
-    for (uint32_t i = 0; !s && i < ir->n; i++) {
+    for (uint32_t i = 0; i < ir->n; i++) {
         if (!live[i]) continue;
         const snam_node *n = &ir->nodes[i];
         fprintf(f, "    const double t%u = ", i);
         switch (n->op) {
         case SNAM_OP_CONST: {
-            double d;
-            s = snam_num_to_double(&d, &ir->consts[n->aux]);
             char *txt = snam_num_to_str(&ir->consts[n->aux], SNAM_FMT_ASCII);
-            fprintf(f, "%a; /* %s */\n", d, txt ? txt : "?");
+            fprintf(f, "%a; /* %s */\n", constants[n->aux], txt ? txt : "?");
             free(txt);
             break;
         }
@@ -49,8 +52,9 @@ snam_status snam_ir_emit_c(const snam_ir *ir, FILE *f, const char *name, snam_fp
         case SNAM_OP_FMA: fprintf(f, "fma(t%u, t%u, t%u);\n", n->a, n->b, n->c); break;
         }
     }
-    for (uint32_t k = 0; !s && k < ir->noutputs; k++) fprintf(f, "    out[%u] = t%u;\n", k, ir->outputs[k]);
+    for (uint32_t k = 0; k < ir->noutputs; k++) fprintf(f, "    out[%u] = t%u;\n", k, ir->outputs[k]);
     fprintf(f, "}\n");
+    free(constants);
     free(live);
-    return s;
+    return SNAM_OK;
 }

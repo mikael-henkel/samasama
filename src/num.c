@@ -21,7 +21,7 @@ const char *snam_status_str(snam_status s) {
     case SNAM_OK: return "ok";
     case SNAM_EDIVZERO: return "divisão por zero";
     case SNAM_ENOTREPR: return "resultado fora da forma canônica";
-    case SNAM_ERANGE: return "expoente fora da faixa";
+    case SNAM_ERANGE: return "valor fora da faixa";
     case SNAM_EPREC: return "arredondamento não decidido";
     case SNAM_EPARSE: return "texto inválido";
     case SNAM_ENOMEM: return "sem memória";

@@ -1,3 +1,4 @@
+#include <fenv.h>
 #include <math.h>
 #include <string.h>
 #include <mpfr.h>
@@ -16,6 +17,56 @@ static double ref_sqrt2_minus(double d) {
     return r;
 }
 
+static void check_rounding_modes(const snam_num *x) {
+    const int saved = fegetround();
+    const int modes[] = {FE_UPWARD, FE_DOWNWARD};
+    for (size_t i = 0; i < sizeof modes / sizeof modes[0]; i++) {
+        double d = 0.0;
+        float f = 0.0f;
+        CHECK(fesetround(modes[i]) == 0);
+        CHECK_OK(snam_num_to_double(&d, x));
+        CHECK(d == 0x1.5555555555555p-2);
+        CHECK_OK(snam_num_to_float(&f, x));
+        CHECK(f == 0x1.555556p-2f);
+        CHECK(fegetround() == modes[i]);
+    }
+    CHECK(fesetround(saved) == 0);
+}
+
+static void check_underflow_sign(snam_num *x, snam_num *y) {
+    mpfr_t lower;
+    mpq_t q;
+    mpfr_init2(lower, 192);
+    mpq_init(q);
+
+    /* O valor é positivo, mas o primeiro intervalo cruza zero. */
+    mpfr_sqrt_ui(lower, 2, MPFR_RNDD);
+    mpfr_get_q(q, lower);
+    CHECK_OK(snam_num_set_sqrt2(x));
+    CHECK_OK(snam_num_set_mpq(y, q));
+    CHECK_OK(snam_num_sub(x, x, y));
+    mpq_set_ui(q, 1, 1);
+    mpq_div_2exp(q, q, 1100);
+    CHECK_OK(snam_num_set_mpq(y, q));
+    CHECK_OK(snam_num_mul(x, x, y));
+
+    double d = 1.0;
+    float f = 1.0f;
+    CHECK_OK(snam_num_to_double(&d, x));
+    CHECK(d == 0.0 && !signbit(d));
+    CHECK_OK(snam_num_to_float(&f, x));
+    CHECK(f == 0.0f && !signbit(f));
+
+    CHECK_OK(snam_num_neg(x, x));
+    CHECK_OK(snam_num_to_double(&d, x));
+    CHECK(d == 0.0 && signbit(d));
+    CHECK_OK(snam_num_to_float(&f, x));
+    CHECK(f == 0.0f && signbit(f));
+
+    mpq_clear(q);
+    mpfr_clear(lower);
+}
+
 int main(void) {
     snam_num x, y;
     snam_num_init(&x); snam_num_init(&y);
@@ -25,6 +76,7 @@ int main(void) {
     snam_num_set_q(&x, 1, 3);
     CHECK_OK(snam_num_to_double(&d, &x)); CHECK(d == 1.0 / 3.0);
     CHECK_OK(snam_num_to_float(&f, &x));  CHECK(f == 1.0f / 3.0f);
+    check_rounding_modes(&x);
 
     snam_num_set_sqrt2(&x);
     CHECK_OK(snam_num_to_double(&d, &x)); CHECK(d == sqrt(2.0));  /* sqrt IEEE é correto */
@@ -99,6 +151,8 @@ int main(void) {
         mpfr_clears(m, t, (mpfr_ptr)0);
         snam_num_clear(&a); snam_num_clear(&b);
     }
+
+    check_underflow_sign(&x, &y);
 
     snam_num_set_zero(&x);
     CHECK_OK(snam_num_to_double(&d, &x)); CHECK(d == 0.0);

@@ -13,9 +13,8 @@ static snam_u128 rbits(int bits) {
 }
 
 static void to_mpz(mpz_t z, snam_u128 v) {
-    mpz_set_ui(z, (unsigned long)(uint64_t)(v >> 64));
-    mpz_mul_2exp(z, z, 64);
-    mpz_add_ui(z, z, (unsigned long)(uint64_t)v);
+    const uint64_t words[2] = {(uint64_t)(v >> 64), (uint64_t)v};
+    mpz_import(z, 2, 1, sizeof(words[0]), 0, 0, words);
 }
 
 static double ref(snam_i128 num, snam_u128 den) {
@@ -53,6 +52,26 @@ int main(void) {
             bad++;
         }
     }
+    /* A estimativa cai exatamente em 2^10, mas o racional está um terço
+       de ulp abaixo, além do ponto médio com o vizinho inferior. */
+    const snam_i128 n = 13510798882111487LL;
+    const snam_u128 d = 13194139533312ULL;
+    CHECK(ref(n, d) == 0x1.fffffffffffffp+9);
+    CHECK(snam_rt_q_to_f64(n, d) == ref(n, d));
+    CHECK(snam_rt_q_to_f64(-n, d) == ref(-n, d));
+    for (int e = 1; e <= 51; e++) {
+        const snam_u128 den = (snam_u128)3 << (52 - e);
+        const snam_i128 center = (snam_i128)(den << e);
+        for (int delta = -4; delta <= 4; delta++) {
+            CHECK(snam_rt_q_to_f64(center + delta, den) == ref(center + delta, den));
+        }
+    }
+
+    const snam_i128 min = SNAM_I128(0x8000000000000000ULL, 0);
+    const snam_u128 wide = ((snam_u128)1 << 126) + 3;
+    CHECK(snam_rt_q_to_f64(min, 1) == -0x1p127);
+    CHECK(snam_rt_q_to_f64(min, 3) == ref(min, 3));
+    CHECK(snam_rt_q_to_f64(min, wide) == ref(min, wide));
     /* empates exatos: (2^53 + 1)/1 → 2^53 (par); (2^53 + 3)/1 → 2^53 + 4 */
     CHECK(snam_rt_q_to_f64((snam_i128)((1ull << 53) + 1), 1) == 0x1p53);
     CHECK(snam_rt_q_to_f64((snam_i128)((1ull << 53) + 3), 1) == 0x1p53 + 4);

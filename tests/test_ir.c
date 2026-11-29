@@ -8,7 +8,81 @@ static int count_op(const snam_ir *ir, snam_op op) {
     return c;
 }
 
+static void test_reachable_evaluation(void) {
+    snam_num terms[2], result[2];
+    for (int i = 0; i < 2; i++) {
+        snam_num_init(&terms[i]);
+        snam_num_init(&result[i]);
+    }
+    CHECK_OK(snam_num_set_pi(&terms[0]));
+    CHECK_OK(snam_num_set_e(&terms[1]));
+    CHECK_OK(snam_num_add(&terms[0], &terms[0], &terms[1]));
+
+    snam_ir ir;
+    snam_ir_init(&ir);
+    snam_ref input = snam_ir_input(&ir, 0);
+    snam_ref square = snam_ir_mul(&ir, input, input);
+    snam_ir_output(&ir, input);
+
+    snam_limits saved = snam_get_limits();
+    snam_set_limits((snam_limits){2, saved.max_coef_bits});
+    CHECK_OK(snam_ir_eval(&ir, terms, result));
+    CHECK(snam_num_equal(&result[0], &terms[0]));
+    snam_ir_output(&ir, square);
+    CHECK(snam_ir_eval(&ir, terms, result) == SNAM_ELIMIT);
+    snam_set_limits(saved);
+
+    snam_ir_clear(&ir);
+    for (int i = 0; i < 2; i++) {
+        snam_num_clear(&terms[i]);
+        snam_num_clear(&result[i]);
+    }
+}
+
+static void test_constant_codegen(void) {
+    snam_num constant;
+    snam_num_init(&constant);
+    mpq_t q;
+    mpq_init(q);
+    mpq_set_ui(q, 1, 1);
+    mpz_mul_2exp(mpq_numref(q), mpq_numref(q), 80);
+    CHECK_OK(snam_num_set_mpq(&constant, q));
+
+    snam_ir ir;
+    snam_ir_init(&ir);
+    snam_ir_output(&ir, snam_ir_const(&ir, &constant));
+    FILE *f = tmpfile();
+    CHECK(f != NULL);
+    if (f) {
+        CHECK_OK(snam_ir_emit_c_ratio(&ir, f, "g"));
+        rewind(f);
+        char buf[1024];
+        size_t len = fread(buf, 1, sizeof buf - 1, f);
+        buf[len] = 0;
+        CHECK(strstr(buf, "const snam_i128 t0 = SNAM_I128(") != NULL);
+        fclose(f);
+    }
+    snam_ir_clear(&ir);
+
+    mpz_mul_2exp(mpq_numref(q), mpq_numref(q), 1000);
+    CHECK_OK(snam_num_set_mpq(&constant, q));
+    snam_ir_init(&ir);
+    snam_ir_output(&ir, snam_ir_const(&ir, &constant));
+    f = tmpfile();
+    CHECK(f != NULL);
+    if (f) {
+        CHECK(snam_ir_emit_c(&ir, f, "g", SNAM_FP_STRICT) == SNAM_ERANGE);
+        CHECK(ftell(f) == 0);
+        fclose(f);
+    }
+    snam_ir_clear(&ir);
+    snam_num_clear(&constant);
+    mpq_clear(q);
+}
+
 int main(void) {
+    test_reachable_evaluation();
+    test_constant_codegen();
     snam_num s2, two, three, v;
     snam_num_init(&s2); snam_num_init(&two); snam_num_init(&three); snam_num_init(&v);
     snam_num_set_sqrt2(&s2); snam_num_set_si(&two, 2); snam_num_set_si(&three, 3);
@@ -134,5 +208,14 @@ int main(void) {
 
     snam_num_clear(&s2); snam_num_clear(&two); snam_num_clear(&three); snam_num_clear(&v);
     snam_num_clear(&in); snam_num_clear(&out);
+
+    snam_ir_init(&ir);
+    CHECK(snam_ir_neg(&ir, SNAM_REF_NONE) == SNAM_REF_NONE);
+    CHECK(ir.err == SNAM_EINVAL);
+    snam_ir_clear(&ir);
+    snam_ir_init(&ir);
+    snam_ir_input_range(&ir, UINT32_MAX, 0, 1);
+    CHECK(ir.err == SNAM_ERANGE);
+    snam_ir_clear(&ir);
     CHECK_DONE();
 }

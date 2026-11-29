@@ -70,11 +70,13 @@ void     snam_ir_output(snam_ir *ir, snam_ref r);
 /* Transforma mul+add com produto de uso único em FMA. */
 void snam_ir_contract_fma(snam_ir *ir);
 
-/* Avaliação exata: in[ninputs] → out[noutputs]. */
+/* Avaliação exata: in[ninputs] → out[noutputs]. Visita só os nós alcançáveis
+ * a partir das saídas. */
 snam_status snam_ir_eval(const snam_ir *ir, const snam_num *in, snam_num *out);
 
 /* Emite  void name(const double *restrict in, double *restrict out)  em C99.
  * Constantes saem como literais hexadecimais com arredondamento correto.
+ * Uma constante que não cabe em f64 finito devolve SNAM_ERANGE.
  * Só emite nós alcançáveis a partir das saídas. */
 snam_status snam_ir_emit_c(const snam_ir *ir, FILE *f, const char *name, snam_fp_policy pol);
 

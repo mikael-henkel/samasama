@@ -6,7 +6,7 @@ typedef enum snam_status {
     SNAM_OK = 0,
     SNAM_EDIVZERO,   /* divisão por zero exato */
     SNAM_ENOTREPR,   /* resultado não representável na forma canônica (ex.: 1/(1+π)) */
-    SNAM_ERANGE,     /* expoente simbólico fora da faixa */
+    SNAM_ERANGE,     /* valor fora da faixa suportada */
     SNAM_EPREC,      /* arredondamento não decidido até a precisão máxima */
     SNAM_EPARSE,     /* texto inválido */
     SNAM_ENOMEM,     /* falha de alocação */

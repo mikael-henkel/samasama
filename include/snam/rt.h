@@ -3,18 +3,25 @@
  * Não depende de GMP nem da libsnam.
  *
  * snam_rt_q_to_f64(num, den): arredondamento correto (para o mais próximo,
- * empate para o par) de num/den para double, com |num| < 2^127 e
- * 1 ≤ den < 2^127. O resultado está sempre na faixa normal de double.
+ * empate para o par) de num/den para double, com |num| ≤ 2^127 e
+ * 1 ≤ den < 2^127. Uma razão não nula fica na faixa normal de double.
+ * Requer IEEE 754 binary64 e FE_TONEAREST.
  */
 #ifndef SNAM_RT_H
 #define SNAM_RT_H
 
+#include <float.h>
 #include <stdint.h>
 #include <string.h>
 
 #if !defined(__SIZEOF_INT128__)
 #error "o modo racional do SNAM precisa de __int128 (GCC ou Clang)"
 #endif
+
+_Static_assert(FLT_RADIX == 2 && DBL_MANT_DIG == 53 && DBL_MIN_EXP == -1021 &&
+               DBL_MAX_EXP == 1024 &&
+               sizeof(double) == sizeof(uint64_t) && FLT_EVAL_METHOD == 0,
+               "SNAM exige binary64 sem precisão intermediária estendida");
 
 __extension__ typedef __int128 snam_i128;
 __extension__ typedef unsigned __int128 snam_u128;
@@ -53,56 +60,53 @@ static inline double snam_rt_round(snam_u128 q, int sticky, int s, int neg) {
     return snam_rt_make(m, k, neg);
 }
 
-/* sinal de a − d·M·2^E, com a < 2^127, d ≤ 2^53, M < 2^55 */
-static inline int snam_rt_cmp(snam_u128 a, uint64_t d, uint64_t M, int E) {
-    snam_u128 t = (snam_u128)d * M;   /* < 2^108 */
-    if (E >= 0) {
-        if (snam_rt_bitlen(t) + E > 127) return -1;
-        t <<= E;
-    } else {
-        if (snam_rt_bitlen(a) - E > 127) return 1;
-        a <<= -E;
+/* Caminho comum para denominadores largos e estimativas ambíguas.
+ * Mantém os bits de guarda e o resto exato, sem corrigir de ulp em ulp. */
+static inline double snam_rt_q_exact(snam_u128 a, snam_u128 den, int neg) {
+    int la = snam_rt_bitlen(a), lb = snam_rt_bitlen(den);
+    /* Denominador potência de 2: converte e ajusta o expoente. */
+    if ((den & (den - 1)) == 0) {
+        if (la <= 53) {
+            /* a exato: m = a·2^(53-la) */
+            return snam_rt_make((uint64_t)a << (53 - la), la - 53 - (lb - 1), neg);
+        }
+        return snam_rt_round(a, 0, lb - 1, neg);  /* la ≥ 54: sh ≥ 1 */
     }
-    return (a > t) - (a < t);
-}
-
-/* m·2^k ± meio ulp: o ponto médio entre m·2^k e o vizinho de cima/baixo */
-static inline int snam_rt_cmp_up(snam_u128 a, uint64_t d, uint64_t m, int k) {
-    return snam_rt_cmp(a, d, 2 * m + 1, k - 1);
-}
-static inline int snam_rt_cmp_down(snam_u128 a, uint64_t d, uint64_t m, int k) {
-    /* em m = 2^52 o vizinho de baixo está na binada anterior (ulp pela metade) */
-    return m == (1ull << 52) ? snam_rt_cmp(a, d, (1ull << 54) - 1, k - 2) : snam_rt_cmp(a, d, 2 * m - 1, k - 1);
-}
-
-/* Reparo lento e seguro: anda de ulp em ulp a partir de m·2^k. */
-static double snam_rt_fix_slow(snam_u128 a, uint64_t d, uint64_t m, int k, int neg) {
-    for (;;) {
-        int c = snam_rt_cmp_up(a, d, m, k);
-        if (c < 0 || (c == 0 && !(m & 1))) break;
-        m++;
-        if (m == (1ull << 53)) { m >>= 1; k++; }
+    /* Escala a para obter pelo menos 55 bits do quociente. */
+    int s = lb + 55 - la;
+    if (s < 0) s = 0;
+    if (la + s <= 127) {
+        snam_u128 a2 = a << s;
+        snam_u128 q = a2 / den;
+        int sticky = (a2 % den) != 0;
+        return snam_rt_round(q, sticky, s, neg);
     }
-    for (;;) {
-        int c = snam_rt_cmp_down(a, d, m, k);
-        if (c > 0 || (c == 0 && !(m & 1))) break;
-        m--;
-        if (m < (1ull << 52)) { m = (1ull << 53) - 1; k--; }
+    /* Quando a escala não cabe, normalize e extraia 55 bits do quociente. */
+    snam_u128 r = a, d = den;
+    int e = 0;
+    while (d <= (r >> 1)) { d <<= 1; e++; }
+    while (r < d) { r <<= 1; e--; }
+    snam_u128 q = 0;
+    for (int i = 0; i < 55; i++) {
+        q <<= 1;
+        if (r >= d) { r -= d; q |= 1; }
+        r <<= 1;
     }
-    return snam_rt_make(m, k, neg);
+    /* q tem 55 bits e vale (a/den)·2^(54-e) */
+    return snam_rt_round(q, r != 0, 54 - e, neg);
 }
 
 /*
  * den ≤ 2^53 (o caso comum: denominador constante pequeno). Estima
- * y = m·2^k com uma divisão em double e calcula o resto exato
+ * y = m·2^k com o recíproco em double e calcula o resto exato
  * R = a − y·d em inteiros (uma multiplicação, sem divisão de 128 bits).
  * O número de ulps a corrigir sai de comparações de 2R com ±U e ±3U,
  * U = d·2^k, sem desvios. Casos raros (troca de binada, estimativa a mais
- * de 2 ulp, perto de 2^127) vão para o reparo lento.
+ * de 2 ulp, perto de 2^127) usam a divisão inteira exata.
  */
 static inline __attribute__((always_inline)) double snam_rt_q_small_den(snam_u128 a, uint64_t d, int neg) {
     uint64_t ah = (uint64_t)(a >> 64), al = (uint64_t)a;
-    double ad = (double)ah * 0x1p64 + (double)al;   /* ah = 0 dá exato */
+    double ad = (double)ah * 0x1p64 + (double)al;
     /* d é constante no código gerado: 1/d vira literal e sai a divisão.
        O erro extra (< 1 ulp) é absorvido pela correção abaixo. */
     double y = ad * (1.0 / (double)d);
@@ -116,24 +120,26 @@ static inline __attribute__((always_inline)) double snam_rt_q_small_den(snam_u12
        caso comum tudo cabe em int64 e as comparações são baratas. */
     int64_t r2, u;
     if (__builtin_expect(k < 0, 1)) {
-        if (__builtin_expect(snam_rt_bitlen(a) - k > 125, 0)) return snam_rt_fix_slow(a, d, m, k, neg);
+        if (__builtin_expect(snam_rt_bitlen(a) - k > 125, 0)) return snam_rt_q_exact(a, d, neg);
         snam_i128 R = (snam_i128)(a << -k) - (snam_i128)md;
         if (__builtin_expect(R > ((snam_i128)1 << 60) || R < -((snam_i128)1 << 60), 0))
-            return snam_rt_fix_slow(a, d, m, k, neg);
+            return snam_rt_q_exact(a, d, neg);
         r2 = (int64_t)R * 2;
         u = (int64_t)d;
     } else {
-        /* x ≥ 2^52: raro neste uso; o reparo lento resolve */
-        return snam_rt_fix_slow(a, d, m, k, neg);
+        /* x ≥ 2^52: raro neste uso */
+        return snam_rt_q_exact(a, d, neg);
     }
     int64_t u3 = 3 * u;
     int step = (r2 > u) + (r2 > u3) - (r2 < -u) - (r2 < -u3);
     uint64_t m2 = m + (uint64_t)(int64_t)step;
-    /* empates exatos (2R = ±U ou ±3U) são raros: o reparo lento aplica o par */
+    /* Empates exatos usam o desempate para o par no caminho exato. */
     int tie = (r2 == u) | (r2 == -u) | (r2 == u3) | (r2 == -u3);
+    /* Na base de uma binada, a distância ao vizinho inferior é U/2.
+       Um resto negativo exige a comparação exata mesmo quando step == 0. */
     int bad = tie | (r2 > 5 * u) | (r2 < -5 * u) | (m2 >= (1ull << 53)) | (m2 < (1ull << 52)) |
-              ((m == (1ull << 52)) & (step < 0));
-    if (__builtin_expect(bad, 0)) return snam_rt_fix_slow(a, d, m, k, neg);
+              ((m == (1ull << 52)) & (r2 < 0));
+    if (__builtin_expect(bad, 0)) return snam_rt_q_exact(a, d, neg);
     return snam_rt_make(m2, k, neg);
 }
 
@@ -147,37 +153,7 @@ static inline __attribute__((always_inline)) double snam_rt_q_to_f64(snam_i128 n
         return neg ? -r : r;
     }
     if (den <= ((snam_u128)1 << 53)) return snam_rt_q_small_den(a, (uint64_t)den, neg);
-    int la = snam_rt_bitlen(a), lb = snam_rt_bitlen(den);
-    /* Denominador potência de 2: converte e ajusta o expoente. */
-    if ((den & (den - 1)) == 0) {
-        if (la <= 53) {
-            /* a exato: m = a·2^(53-la) */
-            return snam_rt_make((uint64_t)a << (53 - la), (lb - 1) * -1 + (la - 53), neg);
-        }
-        return snam_rt_round(a, 0, lb - 1, neg);  /* la ≥ 54: sh ≥ 1 */
-    }
-    /* Geral: escala a para ter 55 bits de quociente e faz uma divisão. */
-    int s = lb + 55 - la;
-    if (s < 0) s = 0;
-    if (la + s <= 127) {
-        snam_u128 a2 = a << s;
-        snam_u128 q = a2 / den;
-        int sticky = (a2 % den) != 0;
-        return snam_rt_round(q, sticky, s, neg);
-    }
-    /* Denominador enorme (> 2^72): divisão bit a bit, sem estouro. */
-    snam_u128 r = a, d = den;
-    int e = 0;
-    while (d <= (r >> 1)) { d <<= 1; e++; }
-    while (r < d) { r <<= 1; e--; }
-    snam_u128 q = 0;
-    for (int i = 0; i < 55; i++) {
-        q <<= 1;
-        if (r >= d) { r -= d; q |= 1; }
-        r <<= 1;
-    }
-    /* q tem 55 bits e vale (a/den)·2^(54-e) */
-    return snam_rt_round(q, r != 0, 54 - e, neg);
+    return snam_rt_q_exact(a, den, neg);
 }
 
 #endif

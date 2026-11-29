@@ -6,6 +6,7 @@
  *   bench_mesh [nível]   (padrão 10)
  */
 #define _POSIX_C_SOURCE 199309L
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
@@ -39,8 +40,21 @@ static int cmpd(const void *a, const void *b) {
 }
 
 int main(int argc, char **argv) {
-    unsigned level = argc > 1 ? (unsigned)atoi(argv[1]) : 10;
-    uint64_t nv = snam_tri_vertex_count(level);
+    unsigned level = 10;
+    if (argc > 1) {
+        char *end;
+        errno = 0;
+        unsigned long input = strtoul(argv[1], &end, 10);
+        if (argc != 2 || argv[1][0] < '0' || argv[1][0] > '9' ||
+            errno || *end || input > SNAM_TRI_MAX_LEVEL) {
+            fprintf(stderr, "nível da malha deve ser um inteiro de 0 a %d\n", SNAM_TRI_MAX_LEVEL);
+            return 1;
+        }
+        level = (unsigned)input;
+    }
+    const uint64_t count = snam_tri_vertex_count(level);
+    if (count > SIZE_MAX / sizeof(snam_pt64)) return 1;
+    const size_t nv = (size_t)count;
     snam_pt64 *buf = malloc(nv * sizeof *buf);
     if (!buf) return 1;
     const snam_pt64 c[3] = {{0, 0}, {1, 0}, {0.5, 0.8660254037844386}};
@@ -58,15 +72,16 @@ int main(int argc, char **argv) {
         control(buf, c, &T, level);
         double t1 = now_ns();
         sink += buf[nv - 1].x;
-        snam_tri_vertices_f64(buf, tc, level);
         double t2 = now_ns();
+        snam_tri_vertices_f64(buf, tc, level);
+        double t3 = now_ns();
         sink += buf[nv - 1].x;
         s_ctl[r] = (t1 - t0) / (double)nv;
-        s_snam[r] = (t2 - t1) / (double)nv;
+        s_snam[r] = (t3 - t2) / (double)nv;
     }
     qsort(s_ctl, 7, sizeof(double), cmpd);
     qsort(s_snam, 7, sizeof(double), cmpd);
-    printf("nível %u, %llu vértices\n", level, (unsigned long long)nv);
+    printf("nível %u, %zu vértices\n", level, nv);
     printf("controle (mapa por ponto): %.3f ns/vértice\n", s_ctl[3]);
     printf("SNAM (cantos + interpolação): %.3f ns/vértice\n", s_snam[3]);
     printf("razão: %.2fx\n", s_ctl[3] / s_snam[3]);
