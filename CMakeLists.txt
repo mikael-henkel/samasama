@@ -43,6 +43,7 @@ add_library(snam
   src/ir.c
   src/emit_c.c
   src/emit_ratio.c
+  src/emit_spirv.c
   src/geo.c)
 target_include_directories(snam PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(snam PUBLIC MPFR::MPFR GMP::GMP PRIVATE snam_flags)
@@ -68,6 +69,29 @@ foreach(t num coef round rt ir geo)
   target_link_libraries(test_${t} PRIVATE snam snam_flags)
   add_test(NAME ${t} COMMAND test_${t})
 endforeach()
+
+# SPIR-V: estrutura e erros sempre; spirv-val e execução no Vulkan quando
+# as ferramentas existem (Vulkan sem dispositivo adequado = teste pulado).
+add_executable(test_spirv tests/test_spirv.c)
+target_link_libraries(test_spirv PRIVATE snam snam_flags)
+set(SNAM_SPV_DIR ${CMAKE_CURRENT_BINARY_DIR}/spv)
+file(MAKE_DIRECTORY ${SNAM_SPV_DIR})
+add_test(NAME spirv COMMAND test_spirv ${SNAM_SPV_DIR})
+set_tests_properties(spirv PROPERTIES FIXTURES_SETUP spv_files)
+find_program(SPIRV_VAL spirv-val)
+if(SPIRV_VAL)
+  foreach(m poly poly_relaxed poly_denorm tri_grid tri_buffer random0 random1 random2 random3 random4 random5 random6 random7)
+    add_test(NAME spirv_val_${m} COMMAND ${SPIRV_VAL} --target-env vulkan1.1 ${SNAM_SPV_DIR}/${m}.spv)
+    set_tests_properties(spirv_val_${m} PROPERTIES FIXTURES_REQUIRED spv_files)
+  endforeach()
+endif()
+find_package(Vulkan QUIET)
+if(Vulkan_FOUND)
+  add_executable(test_vk_spirv tests/test_vk_spirv.c)
+  target_link_libraries(test_vk_spirv PRIVATE snam snam_flags Vulkan::Vulkan)
+  add_test(NAME vk_spirv COMMAND test_vk_spirv)
+  set_tests_properties(vk_spirv PROPERTIES SKIP_RETURN_CODE 77)
+endif()
 
 add_executable(test_fp_contract tests/test_fp_contract.c tests/fp_probe.c)
 target_link_libraries(test_fp_contract PRIVATE snam snam_flags)

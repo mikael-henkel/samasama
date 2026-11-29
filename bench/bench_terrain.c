@@ -8,6 +8,9 @@
  *  convencional: cada bloco calcula x = origem_do_bloco + i·0,1 em float32,
  *    amostra o ruído nessa coordenada e guarda xyz em float32 (12 bytes).
  *    Para desenhar, subtrai a câmera em float32.
+ *  heightmap: a grade fica implícita e só a altura float32 é guardada
+ *    (4 bytes), como nas engines com terreno por heightmap. A posição é
+ *    reconstruída como origem_do_bloco + i·0,1 − câmera, em float32.
  *  exato: o vértice é o inteiro global I = bloco·128 + i, a grade fica
  *    implícita e só a altura é guardada, como inteiro exato (4 bytes). Para
  *    desenhar, (I − I_câmera)/10 é arredondado uma vez com snam_rt_q_to_f64.
@@ -100,6 +103,28 @@ __attribute__((noinline)) static void prep_conv(v3f *dst, const v3f *src) {
         dst[k] = (v3f){src[k].x - camf, src[k].y, src[k].z - camf};
 }
 
+__attribute__((noinline)) static void gen_hmap(float *out) {
+    for (int cz = 0; cz < CHUNKS; cz++)
+        for (int cx = 0; cx < CHUNKS; cx++) {
+            const float ox = Wf + (float)(cx * CHUNK) * 0.1f, oz = Wf + (float)(cz * CHUNK) * 0.1f;
+            for (int j = 0; j < SIDE; j++)
+                for (int i = 0; i < SIDE; i++)
+                    out[vid(cx, cz, i, j)] = noise_f32(ox + (float)i * 0.1f, oz + (float)j * 0.1f);
+        }
+}
+__attribute__((noinline)) static void prep_hmap(v3f *dst, const float *h) {
+    for (int cz = 0; cz < CHUNKS; cz++)
+        for (int cx = 0; cx < CHUNKS; cx++) {
+            const float ox = Wf + (float)(cx * CHUNK) * 0.1f, oz = Wf + (float)(cz * CHUNK) * 0.1f;
+            for (int j = 0; j < SIDE; j++) {
+                const size_t row = vid(cx, cz, 0, j);
+                const float z = oz + (float)j * 0.1f - camf;
+                for (int i = 0; i < SIDE; i++)
+                    dst[row + (size_t)i] = (v3f){ox + (float)i * 0.1f - camf, h[row + (size_t)i], z};
+            }
+        }
+}
+
 __attribute__((noinline)) static void gen_exact(int32_t *out) {
     for (int cz = 0; cz < CHUNKS; cz++)
         for (int cx = 0; cx < CHUNKS; cx++)
@@ -136,6 +161,8 @@ static double median_ns(void (*run)(void *, const void *), void *a, const void *
 }
 static void r_gen_conv(void *a, const void *b) { (void)b; gen_conv(a); }
 static void r_prep_conv(void *a, const void *b) { prep_conv(a, b); }
+static void r_gen_hmap(void *a, const void *b) { (void)b; gen_hmap(a); }
+static void r_prep_hmap(void *a, const void *b) { prep_hmap(a, b); }
 static void r_gen_exact(void *a, const void *b) { (void)b; gen_exact(a); }
 static void r_prep_exact(void *a, const void *b) { prep_exact(a, b); }
 
@@ -170,7 +197,7 @@ static void errors(const v3f *v, double *pos, double *hgt) {
                 }
 }
 
-static void run_at(double km, v3f *conv, v3f *draw, int32_t *hex) {
+static void run_at(double km, v3f *conv, v3f *draw, int32_t *hex, float *hmap) {
     W = (int64_t)(km * 1000.0 * SPACING_DEN);
     Wf = (float)(km * 1000.0);
     Icam = W + CHUNKS * CHUNK / 2;
@@ -181,6 +208,12 @@ static void run_at(double km, v3f *conv, v3f *draw, int32_t *hex) {
     const size_t crack_c = cracks(draw);
     double pos_c, hgt_c;
     errors(draw, &pos_c, &hgt_c);
+
+    const double t_gh = median_ns(r_gen_hmap, hmap, NULL);
+    const double t_ph = median_ns(r_prep_hmap, draw, hmap);
+    const size_t crack_h = cracks(draw);
+    double pos_h, hgt_h;
+    errors(draw, &pos_h, &hgt_h);
 
     const double t_ge = median_ns(r_gen_exact, hex, NULL);
     const double t_pe = median_ns(r_prep_exact, draw, hex);
@@ -194,6 +227,8 @@ static void run_at(double km, v3f *conv, v3f *draw, int32_t *hex) {
            "erro posição", "erro altura");
     printf("%-14s %9.1f MB %9.2f ns %9.2f ns %12zu %12.3g m %12.3g m\n", "float32 xyz",
            (double)(NVERT * sizeof(v3f)) / 1e6, t_gc, t_pc, crack_c, pos_c, hgt_c);
+    printf("%-14s %9.1f MB %9.2f ns %9.2f ns %12zu %12.3g m %12.3g m\n", "heightmap f32",
+           (double)(NVERT * sizeof(float)) / 1e6, t_gh, t_ph, crack_h, pos_h, hgt_h);
     printf("%-14s %9.1f MB %9.2f ns %9.2f ns %12zu %12.3g m %12.3g m\n", "SNAM exato",
            (double)(NVERT * sizeof(int32_t)) / 1e6, t_ge, t_pe, crack_e, pos_e, hgt_e);
 }
@@ -201,15 +236,16 @@ static void run_at(double km, v3f *conv, v3f *draw, int32_t *hex) {
 int main(int argc, char **argv) {
     v3f *conv = malloc(NVERT * sizeof *conv), *draw = malloc(NVERT * sizeof *draw);
     int32_t *hex = malloc(NVERT * sizeof *hex);
-    if (!conv || !draw || !hex) return 1;
+    float *hmap = malloc(NVERT * sizeof *hmap);
+    if (!conv || !draw || !hex || !hmap) return 1;
     printf("terreno: %d×%d blocos de %d×%d segmentos, grade de 0,1 m; tempos em ns/vértice\n",
            CHUNKS, CHUNKS, CHUNK, CHUNK);
     if (argc > 1) {
-        for (int a = 1; a < argc; a++) run_at(strtod(argv[a], NULL), conv, draw, hex);
+        for (int a = 1; a < argc; a++) run_at(strtod(argv[a], NULL), conv, draw, hex, hmap);
     } else {
         const double kms[] = {0, 10, 1000};
-        for (int k = 0; k < 3; k++) run_at(kms[k], conv, draw, hex);
+        for (int k = 0; k < 3; k++) run_at(kms[k], conv, draw, hex, hmap);
     }
-    free(conv); free(draw); free(hex);
+    free(conv); free(draw); free(hex); free(hmap);
     return 0;
 }

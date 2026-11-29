@@ -5,7 +5,7 @@
  *   - dobra de constantes com aritmética exata (snam_num);
  *   - identidades seguras (x·1, x+0, x·0 só para constantes exatas);
  *   - reuso de nós idênticos.
- * Saídas: interpretador exato (referência) e emissor de C. SPIR-V virá depois.
+ * Saídas: interpretador exato (referência), emissores de C e de SPIR-V.
  */
 #ifndef SNAM_IR_H
 #define SNAM_IR_H
@@ -102,6 +102,46 @@ snam_status snam_ir_emit_c(const snam_ir *ir, FILE *f, const char *name, snam_fp
  */
 void snam_ir_input_range(snam_ir *ir, uint32_t index, int64_t lo, int64_t hi);
 snam_status snam_ir_emit_c_ratio(const snam_ir *ir, FILE *f, const char *name);
+
+/*
+ * SPIR-V para Vulkan: compute shader em float32 estrito.
+ *
+ * Cada operação sai com a decoração NoContraction (o driver não pode fundir
+ * em FMA nem reassociar) e o módulo declara RoundingModeRTE de
+ * SPV_KHR_float_controls. Constantes são arredondadas uma vez para f32.
+ * Com isso, qualquer GPU que aceite o módulo produz exatamente os bits de
+ * snam_ir_eval_f32. Nó FMA devolve SNAM_EINVAL (o Vulkan não garante FMA
+ * fundida); constante fora de f32 finito, SNAM_ERANGE.
+ *
+ * Interface (descriptor set 0, ponto de entrada "main"):
+ *   binding 0: buffer só de leitura, float in[]  (in[idx·ninputs + k])
+ *   binding 1: buffer float out[]                (out[idx·noutputs + k])
+ *   push constant: uint count (e uint height com SNAM_SPV_GRID2D)
+ * Modo normal: local_size 64, idx = gl_GlobalInvocationID.x < count.
+ * SNAM_SPV_GRID2D: sem buffer de entrada; as entradas 0 e 1 são
+ *   gl_GlobalInvocationID.x e .y convertidos para float (exatos até 2^24),
+ *   local_size 8×8, idx = y·count + x para x < count e y < height.
+ * Requer do dispositivo shaderRoundingModeRTEFloat32 e, salvo
+ * SNAM_SPV_NO_SZ_INF_NAN, shaderSignedZeroInfNanPreserveFloat32.
+ * SNAM_SPV_DENORM_PRESERVE pede também subnormais preservados (sem ele
+ * a GPU pode zerar subnormais; os bits só diferem se algum valor for
+ * subnormal).
+ *
+ * *words recebe um bloco de malloc (o chamador libera) com *nwords palavras.
+ */
+enum {
+    SNAM_SPV_GRID2D = 1u,
+    SNAM_SPV_DENORM_PRESERVE = 2u,
+    SNAM_SPV_NO_SZ_INF_NAN = 4u,
+    /* Só para comparação: sem NoContraction e sem RTE, como um shader
+       comum. O driver fica livre para fundir e o resultado pode mudar. */
+    SNAM_SPV_RELAXED = 8u
+};
+snam_status snam_ir_emit_spirv(const snam_ir *ir, unsigned flags, uint32_t **words, size_t *nwords);
+
+/* Referência do shader: avalia em float32 com um arredondamento por
+ * operação (FE_TONEAREST), na ordem do grafo. */
+snam_status snam_ir_eval_f32(const snam_ir *ir, const float *in, float *out);
 
 void snam_ir_dump(const snam_ir *ir, FILE *f);
 

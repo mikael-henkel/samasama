@@ -23,6 +23,7 @@ Motor de aritmética simbólica exata + IR + gerador de código, em C11.
     compile com `-march=x86-64-v3` (ou `native`) para o caminho com FMA, que
     é cerca de 1,7× mais rápido nos numeradores de 64 bits.
     O código gerado também traz `nome_n(in, out, count)` para lotes.
+  - e um emissor de **SPIR-V** (compute shader Vulkan) em f32 estrito.
 - **Geometria**: grades triangulares, triângulo equilátero exato, mapas afins
   exatos e geração f64 por cantos.
 
@@ -47,6 +48,24 @@ de cada via com aritmética inteira. Fronteiras de arredondamento podem
 voltar ao escalar por via. A sobra de até três elementos é escalar.
 Para forçar a versão escalar, compile com `-DSNAM_RT_DISABLE_SIMD4`.
 
+## Do IR ao SPIR-V (GPU)
+
+`snam_ir_emit_spirv` gera um compute shader SPIR-V 1.3 em float32, montado
+direto em palavras, sem dependências. Toda operação sai com a decoração
+`NoContraction`, para o driver não fundir mul+add em FMA nem reassociar, e o
+módulo pede `RoundingModeRTE` (SPV_KHR_float_controls). As constantes, como
+√3/2, 1/3 e π, são arredondadas uma vez para f32 no compilador. Com isso,
+qualquer GPU que aceite o módulo produz os mesmos bits de
+`snam_ir_eval_f32`, a referência na CPU.
+
+Com `SNAM_SPV_GRID2D` o shader não lê buffer de entrada: (i, j) vêm do
+`gl_GlobalInvocationID` e a posição é reconstruída na GPU pelo mapa afim
+exato. Só a saída ocupa memória. O teste `vk_spirv` roda os shaders no
+Vulkan (lavapipe no CI) e compara bit a bit com a CPU: 0 diferenças no modo
+estrito. Para comparação, a versão sem `NoContraction` e sem RTE
+(`SNAM_SPV_RELAXED`) muda cerca de 12% das coordenadas da grade triangular
+no llvmpipe, porque o driver funde as operações em FMA.
+
 ## Geometria com buffers do chamador
 
 As funções `snam_tri_vertex_count` e `snam_tri_index_count` informam as
@@ -63,6 +82,8 @@ nível 16 para índices de 32 bits. É possível pedir só os vértices ou só o
   - Debian/Ubuntu: `sudo apt install libgmp-dev libmpfr-dev`
   - macOS: `brew install gmp mpfr`
   - Windows: MSYS2 `pacman -S mingw-w64-ucrt-x86_64-{gcc,cmake,gmp,mpfr}`
+- Opcional, para os testes de GPU: `spirv-tools` (spirv-val) e Vulkan
+  (`libvulkan-dev`; sem GPU, `mesa-vulkan-drivers` traz o lavapipe)
 
 ## Build e testes
 
@@ -89,7 +110,8 @@ cmake --build build-asan -j && ctest --test-dir build-asan
 
 ```
 include/snam/   API pública (num.h, ir.h, geo.h, status.h)
-src/            núcleo: num.c (exato), round.c (f64/f32), ir.c, emit_c.c, geo.c
+src/            núcleo: num.c (exato), round.c (f64/f32), ir.c, emit_c.c,
+                emit_ratio.c, emit_spirv.c, geo.c
 tools/          geradores usados no build (gen_conj.c)
 tests/          testes unitários, A/B do código gerado contra a referência exata,
                 golden/ com o C gerado esperado (determinismo)
