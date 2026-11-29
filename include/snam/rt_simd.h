@@ -117,8 +117,13 @@ void snam_rt_project4(__m256i lo, __m256i hi, snam_u128 den, double out[4]) {
         _mm256_cmpgt_epi64(residual, _mm256_set1_epi64x(-(long long)d)));
     const __m256i valid = _mm256_and_si256(_mm256_and_si256(valid_hi, valid_lo),
         _mm256_and_si256(valid_shift, _mm256_and_si256(valid_mantissa, valid_residual)));
-    const unsigned repair = (unsigned)_mm256_movemask_pd(_mm256_castsi256_pd(valid)) ^ 15u;
-    _mm256_storeu_pd(out, y);
+    /* Vias com |num| <= 2^53 num grupo misto usam a divisão IEEE, que já
+       arredonda certo, em vez de voltar ao escalar. Sem desvio: com
+       magnitudes misturadas ele erraria a previsão com frequência. */
+    const __m256d quotient = _mm256_div_pd(snam_rt_i64x4_to_f64(lo), _mm256_set1_pd(dd));
+    const __m256i accepted = _mm256_or_si256(valid, narrow);
+    const unsigned repair = (unsigned)_mm256_movemask_pd(_mm256_castsi256_pd(accepted)) ^ 15u;
+    _mm256_storeu_pd(out, _mm256_blendv_pd(y, quotient, _mm256_castsi256_pd(narrow)));
     if (__builtin_expect(repair != 0, 0)) snam_rt_repair4(lo, hi, den, out, repair);
 }
 
