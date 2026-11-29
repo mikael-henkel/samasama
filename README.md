@@ -1,2 +1,60 @@
-# samasama
-mano não sei tive uma ideia de umas repesentaçao "imaginarias" e tamo testando com a ia
+# samasama — SNAM (reconstrução em C)
+
+> mano não sei tive uma ideia de umas repesentaçao "imaginarias" e tamo testando com a ia
+
+Motor de aritmética simbólica exata + IR + gerador de código, em C11.
+
+- **Números exatos** em Q(√2, √3)[π^±1, e^±1], com racionais GMP.
+  Soma, subtração, multiplicação, divisão por qualquer algébrico não nulo e
+  potências inteiras (inclusive negativas).
+- **Projeção correta para f64/f32**: intervalos MPFR com precisão crescente
+  (Ziv). O resultado é sempre o binário mais próximo do valor exato.
+- **IR SSA** com dobra exata de constantes, reuso de nós, contração FMA
+  controlada por política, interpretador exato e emissor de C.
+- **Geometria**: grades triangulares, triângulo equilátero exato, mapas afins
+  exatos e geração f64 por cantos.
+
+A linguagem (`.snam`) vem por cima do IR, na fase 3. Veja `examples/` e `compiler/`.
+
+## Dependências
+
+- Compilador C11 (GCC ou Clang; MSVC via vcpkg)
+- CMake ≥ 3.20
+- GMP e MPFR
+  - Debian/Ubuntu: `sudo apt install libgmp-dev libmpfr-dev`
+  - macOS: `brew install gmp mpfr`
+  - Windows: MSYS2 `pacman -S mingw-w64-ucrt-x86_64-{gcc,cmake,gmp,mpfr}`
+
+## Build e testes
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+
+# com sanitizers (use sempre antes de commitar mudanças no núcleo)
+cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DSNAM_SANITIZE=ON
+cmake --build build-asan -j && ctest --test-dir build-asan
+
+./build/bench_mesh 10
+```
+
+## Estrutura
+
+```
+include/snam/   API pública (num.h, ir.h, geo.h, status.h)
+src/            núcleo: num.c (exato), round.c (f64/f32), ir.c, emit_c.c, geo.c
+tools/          geradores usados no build (gen_conj.c)
+tests/          testes unitários + A/B do código gerado contra a referência exata
+bench/          benchmarks A/B (mediana de 7, mesmo buffer, mesma política FP)
+examples/       rascunhos da linguagem .snam
+compiler/       front-end da linguagem (fase 3)
+cmake/          FindGMP / FindMPFR
+.github/        CI de Linux (GCC, Clang, ASan+UBSan)
+```
+
+## Regras de ponto flutuante
+
+Todo o projeto compila com `-ffp-contract=off -fno-fast-math`. O GCC contrai
+`a*b + c` em FMA por padrão, o que muda arredondamentos sem avisar. FMA só
+existe quando o IR pede (`SNAM_FP_CONTRACT`), e aí sai como `fma()` explícito.

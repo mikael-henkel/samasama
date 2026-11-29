@@ -1,0 +1,10 @@
+// Rascunho: grade triangular com mapa afim exato.
+
+exact s = 1;
+tri base = equilateral(s);                     // A=(0,0) B=(s,0) C=(s/2, s·√3/2)
+affine T = rotate(60deg) then translate(1/3, 0);  // cos/sen de múltiplos de 15° são exatos em Q(√2,√3)
+
+mesh grade(level: u32) -> f64x2[] {
+    // T é aplicado aos 3 cantos na compilação; a execução só interpola.
+    return vertices(T(base), level);
+}

@@ -1,0 +1,112 @@
+/*
+ * SNAM — projeção com arredondamento correto (f64/f32).
+ *
+ * Cada termo vira um intervalo [lo, hi] calculado com arredondamento dirigido
+ * do MPFR. Todos os símbolos (√2, √3, π, e) são positivos, então os limites
+ * dos monômios são monótonos. Se lo e hi arredondam para o mesmo valor
+ * binário, esse é o arredondamento correto do valor exato. Senão, dobra a
+ * precisão (estratégia de Ziv) até SNAM_ROUND_MAX_PREC.
+ */
+#include "snam/num.h"
+
+#include <float.h>
+#include <mpfr.h>
+
+/* x87 (FLT_EVAL_METHOD 2) avalia em precisão estendida e quebra o contrato. */
+_Static_assert(FLT_EVAL_METHOD == 0, "SNAM exige FLT_EVAL_METHOD == 0 (use SSE2)");
+
+#ifndef SNAM_ROUND_MAX_PREC
+#define SNAM_ROUND_MAX_PREC 65536
+#endif
+
+/* lo/hi de base^k para base > 0 dada por [blo, bhi]. */
+static void pow_bounds(mpfr_t lo, mpfr_t hi, const mpfr_t blo, const mpfr_t bhi, long k) {
+    if (k >= 0) {
+        mpfr_pow_si(lo, blo, k, MPFR_RNDD);
+        mpfr_pow_si(hi, bhi, k, MPFR_RNDU);
+    } else {
+        mpfr_pow_si(lo, bhi, k, MPFR_RNDD);
+        mpfr_pow_si(hi, blo, k, MPFR_RNDU);
+    }
+}
+
+typedef struct {
+    mpfr_t s2[2], s3[2], pi[2], e[2];  /* [0] = limite inferior, [1] = superior */
+    mpfr_t tlo, thi, flo, fhi, slo, shi, cq_lo, cq_hi, tmp;
+} bounds;
+
+static void bounds_init(bounds *b, mpfr_prec_t p) {
+    mpfr_inits2(p, b->s2[0], b->s2[1], b->s3[0], b->s3[1], b->pi[0], b->pi[1],
+                b->e[0], b->e[1], b->tlo, b->thi, b->flo, b->fhi, b->slo, b->shi,
+                b->cq_lo, b->cq_hi, b->tmp, (mpfr_ptr)0);
+    mpfr_sqrt_ui(b->s2[0], 2, MPFR_RNDD); mpfr_sqrt_ui(b->s2[1], 2, MPFR_RNDU);
+    mpfr_sqrt_ui(b->s3[0], 3, MPFR_RNDD); mpfr_sqrt_ui(b->s3[1], 3, MPFR_RNDU);
+    mpfr_const_pi(b->pi[0], MPFR_RNDD); mpfr_const_pi(b->pi[1], MPFR_RNDU);
+    mpfr_set_ui(b->tmp, 1, MPFR_RNDN);
+    mpfr_exp(b->e[0], b->tmp, MPFR_RNDD); mpfr_exp(b->e[1], b->tmp, MPFR_RNDU);
+}
+
+static void bounds_clear(bounds *b) {
+    mpfr_clears(b->s2[0], b->s2[1], b->s3[0], b->s3[1], b->pi[0], b->pi[1],
+                b->e[0], b->e[1], b->tlo, b->thi, b->flo, b->fhi, b->slo, b->shi,
+                b->cq_lo, b->cq_hi, b->tmp, (mpfr_ptr)0);
+}
+
+/* Intervalo do valor exato de x com precisão p. */
+static void enclose(bounds *b, const snam_num *x) {
+    mpfr_set_zero(b->slo, 1);
+    mpfr_set_zero(b->shi, 1);
+    for (size_t i = 0; i < x->n; i++) {
+        const snam_term *t = &x->t[i];
+        mpfr_set_ui(b->tlo, 1, MPFR_RNDN);
+        mpfr_set_ui(b->thi, 1, MPFR_RNDN);
+        if (t->m.r2) { mpfr_mul(b->tlo, b->tlo, b->s2[0], MPFR_RNDD); mpfr_mul(b->thi, b->thi, b->s2[1], MPFR_RNDU); }
+        if (t->m.r3) { mpfr_mul(b->tlo, b->tlo, b->s3[0], MPFR_RNDD); mpfr_mul(b->thi, b->thi, b->s3[1], MPFR_RNDU); }
+        if (t->m.pi) {
+            pow_bounds(b->flo, b->fhi, b->pi[0], b->pi[1], t->m.pi);
+            mpfr_mul(b->tlo, b->tlo, b->flo, MPFR_RNDD); mpfr_mul(b->thi, b->thi, b->fhi, MPFR_RNDU);
+        }
+        if (t->m.e) {
+            pow_bounds(b->flo, b->fhi, b->e[0], b->e[1], t->m.e);
+            mpfr_mul(b->tlo, b->tlo, b->flo, MPFR_RNDD); mpfr_mul(b->thi, b->thi, b->fhi, MPFR_RNDU);
+        }
+        /* monômio ∈ [tlo, thi] com tlo > 0; agora multiplica por c. */
+        mpfr_set_q(b->cq_lo, t->c, MPFR_RNDD);
+        mpfr_set_q(b->cq_hi, t->c, MPFR_RNDU);
+        if (mpq_sgn(t->c) > 0) {
+            mpfr_mul(b->flo, b->cq_lo, b->tlo, MPFR_RNDD);
+            mpfr_mul(b->fhi, b->cq_hi, b->thi, MPFR_RNDU);
+        } else {
+            mpfr_mul(b->flo, b->cq_lo, b->thi, MPFR_RNDD);
+            mpfr_mul(b->fhi, b->cq_hi, b->tlo, MPFR_RNDU);
+        }
+        mpfr_add(b->slo, b->slo, b->flo, MPFR_RNDD);
+        mpfr_add(b->shi, b->shi, b->fhi, MPFR_RNDU);
+    }
+}
+
+static snam_status round_to(double *od, float *of, const snam_num *x) {
+    if (x->n == 0) { if (od) *od = 0.0; if (of) *of = 0.0f; return SNAM_OK; }
+    /* Racionais também passam pelos intervalos: mpfr_get_d arredonda
+       corretamente inclusive para subnormais, sem duplo arredondamento. */
+    for (mpfr_prec_t p = 128; p <= SNAM_ROUND_MAX_PREC; p *= 2) {
+        bounds b;
+        bounds_init(&b, p);
+        enclose(&b, x);
+        int done = 1;
+        if (od) {
+            double lo = mpfr_get_d(b.slo, MPFR_RNDN), hi = mpfr_get_d(b.shi, MPFR_RNDN);
+            if (lo == hi) *od = lo; else done = 0;
+        }
+        if (of && done) {
+            float lo = mpfr_get_flt(b.slo, MPFR_RNDN), hi = mpfr_get_flt(b.shi, MPFR_RNDN);
+            if (lo == hi) *of = lo; else done = 0;
+        }
+        bounds_clear(&b);
+        if (done) return SNAM_OK;
+    }
+    return SNAM_EPREC;
+}
+
+snam_status snam_num_to_double(double *out, const snam_num *x) { return round_to(out, NULL, x); }
+snam_status snam_num_to_float(float *out, const snam_num *x) { return round_to(NULL, out, x); }

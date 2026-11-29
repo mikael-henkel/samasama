@@ -1,0 +1,36 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: gcc-release,  cc: gcc,   type: Release, sanitize: OFF }
+          - { name: clang-release, cc: clang, type: Release, sanitize: OFF }
+          - { name: gcc-asan,     cc: gcc,   type: Debug,   sanitize: ON }
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependências
+        run: sudo apt-get update && sudo apt-get install -y libgmp-dev libmpfr-dev ninja-build clang
+      - name: Configurar
+        env:
+          CC: ${{ matrix.cc }}
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=${{ matrix.type }}
+          -DSNAM_SANITIZE=${{ matrix.sanitize }}
+          -DSNAM_WERROR=ON
+      - name: Build
+        run: cmake --build build
+      - name: Testes
+        run: ctest --test-dir build --output-on-failure
+      - name: Benchmark (indicativo)
+        if: matrix.type == 'Release'
+        run: ./build/bench_mesh 10
