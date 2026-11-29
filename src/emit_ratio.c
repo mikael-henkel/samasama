@@ -16,6 +16,7 @@
 typedef struct {
     mpz_t d, lo, hi;
     int wide;
+    unsigned degree; /* 0 constante, 1 afim, 2 grau maior */
 } rinfo;
 
 static int fits_bits(const mpz_t v, unsigned bits) { return mpz_sizeinbase(v, 2) <= bits; }
@@ -59,6 +60,62 @@ static void print_u(FILE *f, const mpz_t v) {
     mpz_clears(h, l, NULL);
 }
 
+static int simd_denominator(const mpz_t d) {
+    /* Até 2^53 inclusive, todo denominador é exato em double. */
+    return fits_bits(d, 53) || (fits_bits(d, 54) && mpz_popcount(d) == 1);
+}
+
+static int evaluate_numerator(mpz_t out, const snam_ir *ir, const mpz_t d, long input_value) {
+    snam_num input, result;
+    snam_num_init(&input);
+    snam_num_init(&result);
+    mpq_t q;
+    mpq_init(q);
+    int ok = snam_num_set_si(&input, input_value) == SNAM_OK &&
+             snam_ir_eval(ir, &input, &result) == SNAM_OK &&
+             snam_num_get_mpq(q, &result) &&
+             mpz_divisible_p(d, mpq_denref(q));
+    if (ok) {
+        mpz_divexact(out, d, mpq_denref(q));
+        mpz_mul(out, out, mpq_numref(q));
+    }
+    mpq_clear(q);
+    snam_num_clear(&result);
+    snam_num_clear(&input);
+    return ok;
+}
+
+static int affine_coefficients(mpz_t slope, mpz_t offset, const snam_ir *ir, const rinfo *r) {
+    if (r->degree != 1 || !simd_denominator(r->d)) return 0;
+    /* A confirmação vetorial precisa que o resultado tenha expoente < 52. */
+    mpz_mul_2exp(slope, r->d, 52);
+    if (mpz_cmpabs(r->lo, slope) >= 0 || mpz_cmpabs(r->hi, slope) >= 0) return 0;
+    /* Com grau 1, avaliar em 0 e 1 recupera o deslocamento e a inclinação. */
+    if (!evaluate_numerator(offset, ir, r->d, 0) ||
+        !evaluate_numerator(slope, ir, r->d, 1)) return 0;
+    mpz_sub(slope, slope, offset);
+    return mpz_sgn(slope) > 0 && fits_bits(slope, 31) && fits_bits(offset, 63);
+}
+
+static void emit_simd4(FILE *f, const char *name, const mpz_t slope, const mpz_t offset,
+                      const mpz_t den) {
+    fprintf(f, "\n"
+               "#ifdef SNAM_RT_HAS_SIMD4\n"
+               "SNAM_RT_TARGET_SIMD4\n"
+               "static size_t %s_four(const int64_t *restrict in, double *restrict out, size_t count)\n"
+               "{\n"
+               "    size_t i = 0;\n"
+               "    for (; count - i >= 4; i += 4) {\n", name);
+    gmp_fprintf(f, "        snam_rt_affine_f64x4(in + i, INT32_C(%Zd), INT64_C(%Zd), ",
+                slope, offset);
+    print_u(f, den);
+    fputs(", out + i);\n"
+          "    }\n"
+          "    return i;\n"
+          "}\n"
+          "#endif\n", f);
+}
+
 /* operando  t_k · fator  no tipo do nó; constantes viram literal */
 static void print_term(FILE *f, const snam_ir *ir, const rinfo *R, uint32_t k, const mpz_t fac, int wide) {
     const char *ty = wide ? "(snam_i128)" : "";
@@ -89,6 +146,7 @@ snam_status snam_ir_emit_c_ratio(const snam_ir *ir, FILE *f, const char *name) {
 
     /* 1. análise: denominadores e faixas exatas */
     snam_status s = SNAM_OK;
+    int reads_input = 0;
     for (uint32_t i = 0; !s && i < ir->n; i++) {
         if (!live[i]) continue;
         const snam_node *nd = &ir->nodes[i];
@@ -103,6 +161,8 @@ snam_status snam_ir_emit_c_ratio(const snam_ir *ir, FILE *f, const char *name) {
             break;
         case SNAM_OP_INPUT:
             if (nd->aux >= ir->in_cap || !ir->in_has[nd->aux]) { s = SNAM_EINVAL; break; }
+            reads_input = 1;
+            r->degree = 1;
             mpz_set_ui(r->d, 1);
             set_i64(r->lo, ir->in_lo[nd->aux]);
             set_i64(r->hi, ir->in_hi[nd->aux]);
@@ -111,11 +171,13 @@ snam_status snam_ir_emit_c_ratio(const snam_ir *ir, FILE *f, const char *name) {
             mpz_set(r->d, R[nd->a].d);
             mpz_neg(r->lo, R[nd->a].hi);
             mpz_neg(r->hi, R[nd->a].lo);
-            r->wide = R[nd->a].wide;
+            r->wide = R[nd->a].wide || !range_fits(r->lo, r->hi, 63);
+            r->degree = R[nd->a].degree;
             break;
         case SNAM_OP_ADD:
         case SNAM_OP_SUB: {
             const rinfo *A = &R[nd->a], *B = &R[nd->b];
+            r->degree = A->degree > B->degree ? A->degree : B->degree;
             mpz_lcm(L, A->d, B->d);
             mpz_divexact(fa, L, A->d);
             mpz_divexact(fb, L, B->d);
@@ -131,6 +193,8 @@ snam_status snam_ir_emit_c_ratio(const snam_ir *ir, FILE *f, const char *name) {
         }
         case SNAM_OP_MUL: {
             const rinfo *A = &R[nd->a], *B = &R[nd->b];
+            const unsigned degree = A->degree + B->degree;
+            r->degree = degree < 2 ? degree : 2;
             mpz_mul(r->d, A->d, B->d);
             mpz_mul(p[0], A->lo, B->lo); mpz_mul(p[1], A->lo, B->hi);
             mpz_mul(p[2], A->hi, B->lo); mpz_mul(p[3], A->hi, B->hi);
@@ -152,11 +216,18 @@ snam_status snam_ir_emit_c_ratio(const snam_ir *ir, FILE *f, const char *name) {
 
     /* 2. emissão */
     if (!s) {
+        mpz_t slope, offset;
+        mpz_inits(slope, offset, NULL);
+        const int simd4 = ir->ninputs == 1 && ir->noutputs == 1 &&
+                          affine_coefficients(slope, offset, ir, &R[ir->outputs[0]]);
         fprintf(f, "/* Gerado pelo SNAM (modo racional). Não edite.\n"
                    " * Cada t é um inteiro exato; o valor real do nó é t/D. Só a saída\n"
-                   " * arredonda, uma vez, com snam_rt_q_to_f64. */\n"
-                   "#include <stddef.h>\n#include <stdint.h>\n#include \"snam/rt.h\"\n\n"
-                   "static inline void %s_one(const int64_t *restrict in, double *restrict out)\n{\n", name);
+                   " * arredonda, uma vez, na projeção para f64. */\n"
+                   "#include <stddef.h>\n#include <stdint.h>\n#include \"snam/%s.h\"\n\n",
+                simd4 ? "rt_simd" : "rt");
+        fprintf(f, "static inline void %s_one(const int64_t *restrict in, double *restrict out)\n{\n", name);
+        if (!reads_input) fputs("    (void)in;\n", f);
+        if (!ir->noutputs) fputs("    (void)out;\n", f);
         for (uint32_t i = 0; i < ir->n; i++) {
             if (!live[i]) continue;
             const snam_node *nd = &ir->nodes[i];
@@ -205,7 +276,10 @@ snam_status snam_ir_emit_c_ratio(const snam_ir *ir, FILE *f, const char *name) {
             print_u(f, R[o].d);
             fprintf(f, ");\n");
         }
-        snam_ir_emit_wrappers(f, ir, name, "int64_t");
+        fputs("}\n", f);
+        if (simd4) emit_simd4(f, name, slope, offset, R[ir->outputs[0]].d);
+        snam_ir_emit_wrappers(f, ir, name, "int64_t", simd4);
+        mpz_clears(slope, offset, NULL);
     }
 
     for (uint32_t i = 0; i < ir->n; i++) if (live[i]) mpz_clears(R[i].d, R[i].lo, R[i].hi, NULL);

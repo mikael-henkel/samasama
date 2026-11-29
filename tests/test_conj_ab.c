@@ -29,7 +29,9 @@ static uint64_t next(void) { return lcg = lcg * 6364136223846793005ull + 1442695
 
 /* f64 mais próximo de (3n + 2^27) / (3·2^27), calculado com snam_num */
 static double exact(int64_t n, snam_num *tmp, mpq_t q) {
-    mpz_set_si(mpq_numref(q), (long)n);
+    const uint64_t magnitude = n < 0 ? (uint64_t)0 - (uint64_t)n : (uint64_t)n;
+    mpz_import(mpq_numref(q), 1, 1, sizeof magnitude, 0, 0, &magnitude);
+    if (n < 0) mpz_neg(mpq_numref(q), mpq_numref(q));
     mpz_mul_ui(mpq_numref(q), mpq_numref(q), 3);
     mpz_add_ui(mpq_numref(q), mpq_numref(q), 1ul << 27);
     mpz_set_ui(mpq_denref(q), 3ul << 27);
@@ -73,14 +75,14 @@ int main(void) {
     int64_t ext[64];
     int ne = 0;
     ext[ne++] = 0; ext[ne++] = 1; ext[ne++] = -1;
-    ext[ne++] = INT64_MAX; ext[ne++] = -INT64_MAX; ext[ne++] = INT64_MAX - 1;
+    ext[ne++] = INT64_MAX; ext[ne++] = INT64_MIN;
+    ext[ne++] = -INT64_MAX; ext[ne++] = INT64_MAX - 1;
     for (int b = 52; b <= 62; b++) {
         ext[ne++] = (int64_t)1 << b; ext[ne++] = ((int64_t)1 << b) + 1; ext[ne++] = -((int64_t)1 << b) - 1;
     }
     int total2 = TOTAL2, r2 = 0, s2 = 0;
     for (int k = 0; k < total2; k++) {
         int64_t n = k < ne ? ext[k] : (int64_t)(next() >> 1) * ((next() & 1) ? 1 : -1);
-        if (n == INT64_MIN) n = -INT64_MAX;
         if (k % 3 == 0 && k >= ne) n >>= (next() % 40);   /* espalha magnitudes */
         double x = ldexp((double)n, -27), ys, yr;
         snam_conj(&x, &ys);
@@ -95,6 +97,14 @@ int main(void) {
     snam_conj_ratio_n(b_n, b_br, TOTAL2);
     CHECK(memcmp(b_bs, b_ys, sizeof b_ys) == 0);
     CHECK(memcmp(b_br, b_yr, sizeof b_yr) == 0);
+    snam_conj_ratio_n(NULL, NULL, 0);
+    for (size_t count = 1; count <= 7; count++) {
+        double short_batch[8];
+        for (size_t i = 0; i < 8; i++) short_batch[i] = 123.0;
+        snam_conj_ratio_n(b_n, short_batch, count);
+        CHECK(memcmp(short_batch, b_yr, count * sizeof *short_batch) == 0);
+        for (size_t i = count; i < 8; i++) CHECK(short_batch[i] == 123.0);
+    }
     printf("lote 2 (64 bits): estrito %d/%d, racional %d/%d\n", s2, total2, r2, total2);
     CHECK(r2 == total2);
 

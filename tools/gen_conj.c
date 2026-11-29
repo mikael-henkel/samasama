@@ -24,7 +24,7 @@ int main(int argc, char **argv) {
     snam_ir_init(&ir);
     snam_ref x = snam_ir_input(&ir, 0);
     if (ratio) {
-        snam_ir_input_range(&ir, 0, -INT64_MAX, INT64_MAX);
+        snam_ir_input_range(&ir, 0, INT64_MIN, INT64_MAX);
         x = snam_ir_mul(&ir, x, snam_ir_const_q(&ir, 1, 1ul << 27));
     }
     snam_num_set_si(&k, 3);

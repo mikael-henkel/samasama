@@ -92,10 +92,13 @@ snam_status snam_ir_emit_c(const snam_ir *ir, FILE *f, const char *name, snam_fp
  * calcula cada saída como numerador inteiro sobre um denominador fixo e só
  * arredonda uma vez, no fim. Uma análise de intervalos exata prova que nenhum
  * intermediário passa de 128 bits; cada nó usa int64 quando a faixa permite.
+ * Para uma expressão afim elegível com uma entrada e uma saída, o lote
+ * pode usar AVX2 e FMA para quatro resultados, com fallback escalar.
  *
  * Erros: SNAM_ENOTREPR (constante irracional), SNAM_EINVAL (entrada sem
  * faixa ou nó FMA), SNAM_ERANGE (algum intermediário não cabe em 128 bits).
- * O código gerado inclui "snam/rt.h" e precisa de __int128 (GCC/Clang).
+ * O runtime do código gerado fica em "snam/rt.h" e "snam/rt_simd.h" e
+ * precisa de __int128 (GCC/Clang).
  */
 void snam_ir_input_range(snam_ir *ir, uint32_t index, int64_t lo, int64_t hi);
 snam_status snam_ir_emit_c_ratio(const snam_ir *ir, FILE *f, const char *name);

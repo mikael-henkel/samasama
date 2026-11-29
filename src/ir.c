@@ -280,13 +280,27 @@ void snam_ir_contract_fma(snam_ir *ir) {
     if (!hash_grow(ir)) fail(ir, SNAM_ENOMEM);
 }
 
-void snam_ir_emit_wrappers(FILE *f, const snam_ir *ir, const char *name, const char *in_type) {
-    fprintf(f, "}\n\n"
+void snam_ir_emit_wrappers(FILE *f, const snam_ir *ir, const char *name, const char *in_type,
+                           int simd4) {
+    fprintf(f, "\n"
                "void %s(const %s *restrict in, double *restrict out)\n{\n"
                "    %s_one(in, out);\n}\n\n"
-               "void %s_n(const %s *restrict in, double *restrict out, size_t count)\n{\n"
-               "    for (size_t i = 0; i < count; i++) %s_one(in + i * %u, out + i * %u);\n}\n",
-            name, in_type, name, name, in_type, name, ir->ninputs, ir->noutputs);
+               "void %s_n(const %s *restrict in, double *restrict out, size_t count)\n{\n",
+            name, in_type, name, name, in_type);
+    if (simd4) {
+        fprintf(f, "    size_t i = 0;\n"
+                   "#ifdef SNAM_RT_HAS_SIMD4\n"
+                   "    if (count >= 4 && snam_rt_has_simd4()) i = %s_four(in, out, count);\n"
+                   "#endif\n"
+                   "    for (; i < count; i++) ", name);
+    } else {
+        fputs("    for (size_t i = 0; i < count; i++) ", f);
+    }
+    fprintf(f, "%s_one(in", name);
+    if (ir->ninputs) fprintf(f, " + i * %u", ir->ninputs);
+    fputs(", out", f);
+    if (ir->noutputs) fprintf(f, " + i * %u", ir->noutputs);
+    fputs(");\n}\n", f);
 }
 
 unsigned char *snam_ir_live_nodes(const snam_ir *ir) {

@@ -60,6 +60,8 @@ static void test_constant_codegen(void) {
         size_t len = fread(buf, 1, sizeof buf - 1, f);
         buf[len] = 0;
         CHECK(strstr(buf, "const snam_i128 t0 = SNAM_I128(") != NULL);
+        CHECK(strstr(buf, "(void)in;") != NULL);
+        CHECK(strstr(buf, "g_one(in, out + i * 1);") != NULL);
         fclose(f);
     }
     snam_ir_clear(&ir);
@@ -203,6 +205,23 @@ int main(void) {
         fclose(f);
         CHECK(strstr(buf, "const snam_i128") == NULL);
         CHECK(strstr(buf, "UINT64_C(7)") != NULL);
+        CHECK(strstr(buf, "snam_rt_affine_f64x4") == NULL);
+        snam_ir_clear(&ir);
+        /* -INT64_MIN precisa de um numerador maior que int64_t. */
+        snam_ir_init(&ir);
+        a = snam_ir_input(&ir, 0);
+        snam_ir_input_range(&ir, 0, INT64_MIN, INT64_MAX);
+        snam_ir_output(&ir, snam_ir_neg(&ir, a));
+        f = tmpfile();
+        CHECK(f != NULL);
+        if (f) {
+            CHECK_OK(snam_ir_emit_c_ratio(&ir, f, "g"));
+            rewind(f);
+            len = fread(buf, 1, sizeof buf - 1, f);
+            buf[len] = 0;
+            CHECK(strstr(buf, "const snam_i128 t1 = (snam_i128)t0 *") != NULL);
+            fclose(f);
+        }
         snam_ir_clear(&ir);
     }
 

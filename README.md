@@ -36,6 +36,17 @@ cada entrada viva faz parte do contrato do código gerado. O chamador deve
 fornecer entradas nessas faixas e executar a projeção no modo de
 arredondamento `FE_TONEAREST`.
 
+O gerador pode especializar o lote de uma expressão afim racional com
+uma entrada e uma saída. Quando o numerador é `a*x+b`, com `a` entre 1 e
+`INT32_MAX`, `b` com magnitude de até 63 bits e denominador de até 2^53,
+o gerador verifica se o módulo do resultado fica abaixo de 2^52 na faixa
+declarada. Nesses casos, o lote usa AVX2 e FMA em CPUs x86-64 compatíveis. Os
+quatro numeradores são calculados como inteiros exatos. A projeção usa
+divisão vetorial para operandos exatos em `f64` ou confirma a estimativa
+de cada via com aritmética inteira. Fronteiras de arredondamento podem
+voltar ao escalar por via. A sobra de até três elementos é escalar.
+Para forçar a versão escalar, compile com `-DSNAM_RT_DISABLE_SIMD4`.
+
 ## Geometria com buffers do chamador
 
 As funções `snam_tri_vertex_count` e `snam_tri_index_count` informam as
@@ -67,6 +78,7 @@ cmake --build build-asan -j && ctest --test-dir build-asan
 ./build/bench_mesh 10
 ./build/bench_num            # núcleo exato (--json para máquina)
 ./build/bench_conj           # conjugados: ingênuo, f64 estrito, racional e controle manual
+./build/bench_rt             # mesma projeção racional, escalar e SIMD em lotes
 
 # fuzzing diferencial longo: 0 iterações = usa o tempo, aqui 15 min
 ./build-asan/fuzz_diff 0 <semente> 900

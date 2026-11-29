@@ -13,7 +13,7 @@ snam_status snam_ir_emit_c(const snam_ir *ir, FILE *f, const char *name, snam_fp
     if (ir->nconst && !constants) { free(live); return SNAM_ENOMEM; }
 
     snam_status s = SNAM_OK;
-    int uses_fma = 0;
+    int uses_fma = 0, reads_input = 0;
     for (uint32_t i = 0; !s && i < ir->n; i++) {
         if (!live[i]) continue;
         const snam_node *n = &ir->nodes[i];
@@ -23,6 +23,8 @@ snam_status snam_ir_emit_c(const snam_ir *ir, FILE *f, const char *name, snam_fp
         } else if (n->op == SNAM_OP_FMA) {
             if (pol == SNAM_FP_STRICT) s = SNAM_EINVAL;
             uses_fma = 1;
+        } else if (n->op == SNAM_OP_INPUT) {
+            reads_input = 1;
         }
     }
     if (s) { free(constants); free(live); return s; }
@@ -34,6 +36,8 @@ snam_status snam_ir_emit_c(const snam_ir *ir, FILE *f, const char *name, snam_fp
     if (uses_fma) fprintf(f, "#include <math.h>\n");
     fprintf(f, "#include <stddef.h>\n");
     fprintf(f, "\nstatic inline void %s_one(const double *restrict in, double *restrict out)\n{\n", name);
+    if (!reads_input) fputs("    (void)in;\n", f);
+    if (!ir->noutputs) fputs("    (void)out;\n", f);
     for (uint32_t i = 0; i < ir->n; i++) {
         if (!live[i]) continue;
         const snam_node *n = &ir->nodes[i];
@@ -54,7 +58,8 @@ snam_status snam_ir_emit_c(const snam_ir *ir, FILE *f, const char *name, snam_fp
         }
     }
     for (uint32_t k = 0; k < ir->noutputs; k++) fprintf(f, "    out[%u] = t%u;\n", k, ir->outputs[k]);
-    snam_ir_emit_wrappers(f, ir, name, "double");
+    fputs("}\n", f);
+    snam_ir_emit_wrappers(f, ir, name, "double", 0);
     free(constants);
     free(live);
     return SNAM_OK;

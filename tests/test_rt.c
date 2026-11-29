@@ -1,6 +1,7 @@
 /* snam_rt_q_to_f64 contra MPFR (um único arredondamento de um racional exato). */
 #include <mpfr.h>
 #include "snam/rt.h"
+#include "snam/rt_simd.h"
 #include "check.h"
 
 static uint64_t rng = 0x9e3779b97f4a7c15ull;
@@ -33,6 +34,130 @@ static double ref(snam_i128 num, snam_u128 den) {
     mpq_clear(q);
     return d;
 }
+
+#if SNAM_RT_HAS_SIMD4
+static SNAM_RT_TARGET_SIMD4 void check_simd4(const snam_i128 num[4], snam_u128 den, long *bad) {
+    double out[4];
+    snam_rt_q_to_f64x4(num, den, out);
+    for (size_t i = 0; i < 4; i++) {
+        double want = ref(num[i], den);
+        if (memcmp(&out[i], &want, sizeof want) != 0) {
+            if (*bad < 5) fprintf(stderr, "SIMD faixa %zu: %a != %a\n", i, out[i], want);
+            (*bad)++;
+        }
+    }
+}
+
+static SNAM_RT_TARGET_SIMD4 void check_affine4(const int64_t input[4], int32_t mul,
+                                             int64_t bias, snam_u128 den, long *bad) {
+    double out[4];
+    snam_rt_affine_f64x4(input, mul, bias, den, out);
+    for (size_t i = 0; i < 4; i++) {
+        const snam_i128 num = (snam_i128)input[i] * mul + bias;
+        const double want = ref(num, den);
+        if (memcmp(&out[i], &want, sizeof want) != 0) {
+            if (*bad < 5) fprintf(stderr, "afim SIMD faixa %zu: %a != %a\n", i, out[i], want);
+            (*bad)++;
+        }
+    }
+}
+
+static void test_affine4(void) {
+    if (!snam_rt_has_simd4()) return;
+    const int64_t cases[][4] = {
+        {INT64_MIN, INT64_MAX, INT64_MIN + 1, INT64_MAX - 1},
+        {0, 1, -1, 2},
+        {INT64_C(0xffffffff), INT64_C(0x100000000), -INT64_C(0xffffffff), -INT64_C(0x100000000)},
+        {INT64_C(0x20000000000000) - 1, INT64_C(0x20000000000000),
+         -INT64_C(0x20000000000000) - 1, -INT64_C(0x20000000000000)},
+    };
+    const int32_t multipliers[] = {1, 3, 65536, INT32_MAX};
+    const int64_t biases[] = {INT64_MIN, -1, 0, INT64_C(1) << 27, INT64_MAX};
+    const snam_u128 denominators[] = {
+        1, UINT64_C(3) << 27, (snam_u128)1 << 53,
+        ((snam_u128)1 << 53) + 1, ((snam_u128)1 << 126) + 3,
+    };
+    long bad = 0, total = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        for (size_t j = 0; j < sizeof multipliers / sizeof multipliers[0]; j++) {
+            for (size_t k = 0; k < sizeof biases / sizeof biases[0]; k++) {
+                for (size_t l = 0; l < sizeof denominators / sizeof denominators[0]; l++) {
+                    check_affine4(cases[i], multipliers[j], biases[k], denominators[l], &bad);
+                    total += 4;
+                }
+            }
+        }
+    }
+    for (int it = 0; it < 4096; it++) {
+        int64_t input[4];
+        for (size_t lane = 0; lane < 4; lane++) {
+            const int64_t x = (int64_t)rbits(1 + (int)(rnd() % 63));
+            input[lane] = (rnd() & 1) ? x : -x;
+        }
+        const int32_t mul = 1 + (int32_t)(rnd() % INT32_MAX);
+        const int64_t mag = (int64_t)(rnd() >> 1);
+        const int64_t bias = (rnd() & 1) ? mag : -mag;
+        const snam_u128 den = 1 + rbits(1 + (int)(rnd() % 53));
+        check_affine4(input, mul, bias, den, &bad);
+        total += 4;
+    }
+    printf("rt afim SIMD4: %ld/%ld iguais ao MPFR bit a bit\n", total - bad, total);
+    CHECK(bad == 0);
+}
+
+static void test_simd4(void) {
+    if (!snam_rt_has_simd4()) return;
+    const snam_i128 p53 = (snam_i128)1 << 53, p104 = (snam_i128)1 << 104;
+    const snam_i128 min = SNAM_I128(0x8000000000000000ULL, 0);
+    const snam_i128 max = SNAM_I128(0x7fffffffffffffffULL, UINT64_MAX);
+    const snam_i128 cases[][4] = {
+        {0, p53, -p53, INT64_C(-4294967297)},
+        {p53 + 1, -(p53 + 3), p53 + 3, -(p53 + 1)},
+        {p104 - 1, -p104, p104, -p104 + 1},
+        {min, max, max - p53, min + p53},
+        {0, -1, -(p53 + 1), max},
+    };
+    const snam_u128 denominators[] = {
+        1, 3, UINT64_C(3) << 27, (snam_u128)p53 - 1, (snam_u128)p53,
+        (snam_u128)p53 + 1, ((snam_u128)1 << 126) + 3,
+    };
+    long bad = 0, total = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        for (size_t j = 0; j < sizeof denominators / sizeof denominators[0]; j++) {
+            check_simd4(cases[i], denominators[j], &bad);
+            total += 4;
+        }
+    }
+
+    /* Empates com quociente abaixo de 2^52 e numerador acima de 2^53. */
+    const snam_i128 midpoint = ((snam_i128)(UINT64_C(1) << 53) + 1) * 3;
+    const snam_i128 ties[4] = {midpoint - 1, midpoint, midpoint + 1, -(midpoint + 6)};
+    for (unsigned e = 1; e < 50; e++) {
+        check_simd4(ties, (snam_u128)3 << (e + 1), &bad);
+        total += 4;
+    }
+
+    /* Grupos homogêneos exercitam os caminhos rápidos. Mistos testam o fallback. */
+    for (int it = 0; it < 4096; it++) {
+        snam_i128 narrow[4], extended[4], mixed[4];
+        for (size_t lane = 0; lane < 4; lane++) {
+            const snam_i128 n = (snam_i128)rbits(1 + (int)(rnd() % 53));
+            const snam_i128 w = (snam_i128)rbits(54 + (int)(rnd() % 51));
+            const snam_i128 m = (snam_i128)rbits(1 + (int)(rnd() % 127));
+            narrow[lane] = (rnd() & 1) ? n : -n;
+            extended[lane] = (rnd() & 1) ? w : -w;
+            mixed[lane] = (rnd() & 1) ? m : -m;
+        }
+        const snam_u128 den = 1 + rbits(1 + (int)(rnd() % 53));
+        check_simd4(narrow, den, &bad);
+        check_simd4(extended, den, &bad);
+        check_simd4(mixed, den, &bad);
+        total += 12;
+    }
+    printf("rt SIMD4: %ld/%ld iguais ao MPFR bit a bit\n", total - bad, total);
+    CHECK(bad == 0);
+}
+#endif
 
 int main(void) {
     long bad = 0, total = 0;
@@ -68,10 +193,14 @@ int main(void) {
     }
 
     const snam_i128 min = SNAM_I128(0x8000000000000000ULL, 0);
+    const snam_i128 max = SNAM_I128(0x7fffffffffffffffULL, UINT64_MAX);
     const snam_u128 wide = ((snam_u128)1 << 126) + 3;
     CHECK(snam_rt_q_to_f64(min, 1) == -0x1p127);
     CHECK(snam_rt_q_to_f64(min, 3) == ref(min, 3));
     CHECK(snam_rt_q_to_f64(min, wide) == ref(min, wide));
+    CHECK(snam_rt_q_to_f64(max, 3) == ref(max, 3));
+    CHECK(snam_rt_q_to_f64(max - ((snam_i128)1 << 52), 1) ==
+          ref(max - ((snam_i128)1 << 52), 1));
     /* empates exatos: (2^53 + 1)/1 → 2^53 (par); (2^53 + 3)/1 → 2^53 + 4 */
     CHECK(snam_rt_q_to_f64((snam_i128)((1ull << 53) + 1), 1) == 0x1p53);
     CHECK(snam_rt_q_to_f64((snam_i128)((1ull << 53) + 3), 1) == 0x1p53 + 4);
@@ -154,6 +283,10 @@ int main(void) {
     }
     printf("rt: %ld/%ld iguais ao MPFR\n", total - bad, total);
     CHECK(bad == 0);
+#if SNAM_RT_HAS_SIMD4
+    test_simd4();
+    test_affine4();
+#endif
     mpfr_free_cache();
     CHECK_DONE();
 }

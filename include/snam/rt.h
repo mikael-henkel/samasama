@@ -223,7 +223,7 @@ static inline __attribute__((always_inline)) double snam_rt_q_to_f64(snam_i128 n
     if (den <= ((snam_u128)1 << 53)) {
         /* |num| ≤ 2^53: os dois são exatos em double e uma divisão IEEE já
            arredonda certo. Com dados homogêneos este desvio é bem previsto. */
-        if ((snam_u128)(num + ((snam_i128)1 << 53)) <= ((snam_u128)1 << 54))
+        if ((snam_u128)num + ((snam_u128)1 << 53) <= ((snam_u128)1 << 54))
             return (double)(int64_t)num / (double)(uint64_t)den;
 #ifdef SNAM_RT_DD
         if ((uint64_t)((uint64_t)(num >> 64) + (1ull << 40)) < (1ull << 41))  /* |num| < 2^104 */
