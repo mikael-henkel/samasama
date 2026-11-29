@@ -16,7 +16,7 @@ jobs:
           - { name: gcc-asan,     cc: gcc,   type: Debug,   sanitize: ON }
     name: ${{ matrix.name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Dependências
         run: sudo apt-get update && sudo apt-get install -y libgmp-dev libmpfr-dev ninja-build clang
       - name: Configurar
