@@ -1,0 +1,192 @@
+diff --git a/src/libslic3r/CMakeLists.txt b/src/libslic3r/CMakeLists.txt
+index 0a75b385..eb435a1e 100644
+--- a/src/libslic3r/CMakeLists.txt
++++ b/src/libslic3r/CMakeLists.txt
+@@ -811,6 +811,29 @@ target_link_libraries(libslic3r
+         OpenSSL::Crypto
+     )
+ 
++# SNAM (github.com/mikael-henkel/samasama): corte exato dos triângulos pelos
++# planos de camada. Ligado com -DSNAM_DIR=<checkout do samasama>; em tempo de
++# execução, SNAM_EXACT_SLICE=1 troca o caminho em float pelo exato.
++set(SNAM_DIR "" CACHE PATH "Checkout do samasama (SNAM); vazio = sem SNAM")
++if (SNAM_DIR)
++    enable_language(C)
++    find_path(SNAM_GMP_INCLUDE gmp.h REQUIRED)
++    find_library(SNAM_GMP_LIB NAMES gmp libgmp-10 REQUIRED)
++    find_library(SNAM_MPFR_LIB NAMES mpfr libmpfr-4 REQUIRED)
++    add_library(snam_slice STATIC
++        ${SNAM_DIR}/src/num.c
++        ${SNAM_DIR}/src/round.c
++        ${SNAM_DIR}/integrations/orca/snam_slice.c)
++    set_target_properties(snam_slice PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
++    target_include_directories(snam_slice PUBLIC ${SNAM_DIR}/include ${SNAM_DIR}/integrations/orca ${SNAM_GMP_INCLUDE})
++    if (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
++        target_compile_options(snam_slice PRIVATE -ffp-contract=off -fno-fast-math)
++    endif ()
++    target_link_libraries(snam_slice PUBLIC ${SNAM_MPFR_LIB} ${SNAM_GMP_LIB})
++    target_link_libraries(libslic3r PRIVATE snam_slice)
++    target_compile_definitions(libslic3r PRIVATE SLIC3R_WITH_SNAM)
++endif ()
++
+ if (APPLE)
+     find_library(FOUNDATION Foundation REQUIRED)
+     find_library(MODELIO ModelIO REQUIRED)
+diff --git a/src/libslic3r/TriangleMeshSlicer.cpp b/src/libslic3r/TriangleMeshSlicer.cpp
+index 23674b73..0197f021 100644
+--- a/src/libslic3r/TriangleMeshSlicer.cpp
++++ b/src/libslic3r/TriangleMeshSlicer.cpp
+@@ -13,6 +13,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <atomic>
+ #include <cmath>
+ #include <cstdint>
+ #include <cstddef>
+@@ -28,6 +29,11 @@
+ 
+ #include <boost/log/trivial.hpp>
+ 
++#ifdef SLIC3R_WITH_SNAM
++#include <cstdlib>
++#include "snam_slice.h"
++#endif
++
+ #include <tbb/parallel_for.h>
+ #include <vector>
+ 
+@@ -599,6 +605,19 @@ void slice_facet_at_zs(
+     }
+ }
+ 
++// Canonical order of the lines of each layer; see slice_make_lines() below.
++static void sort_lines_canonically(std::vector<IntersectionLines> &lines)
++{
++    tbb::parallel_for(tbb::blocked_range<size_t>(0, lines.size()),
++        [&lines](const tbb::blocked_range<size_t> &range) {
++            for (size_t i = range.begin(); i < range.end(); ++ i)
++                std::sort(lines[i].begin(), lines[i].end(), [](const IntersectionLine &l, const IntersectionLine &r) {
++                    return std::make_tuple(l.edge_a_id, l.edge_b_id, l.a_id, l.b_id, l.a.x(), l.a.y(), l.b.x(), l.b.y(), l.edge_type, l.flags) <
++                           std::make_tuple(r.edge_a_id, r.edge_b_id, r.a_id, r.b_id, r.a.x(), r.a.y(), r.b.x(), r.b.y(), r.edge_type, r.flags);
++                });
++        });
++}
++
+ template<typename TransformVertex, typename ThrowOnCancel>
+ static inline std::vector<IntersectionLines> slice_make_lines(
+     const std::vector<stl_vertex>                   &vertices,
+@@ -623,17 +642,93 @@ static inline std::vector<IntersectionLines> slice_make_lines(
+     // Facet processing above is parallel, so per-layer line order depends on thread scheduling,
+     // and make_loops() derives island order and loop start vertices from it. Sort canonically;
+     // edge_type and flags only break ties, std::sort being unstable.
+-    tbb::parallel_for(tbb::blocked_range<size_t>(0, lines.size()),
+-        [&lines](const tbb::blocked_range<size_t> &range) {
+-            for (size_t i = range.begin(); i < range.end(); ++ i)
+-                std::sort(lines[i].begin(), lines[i].end(), [](const IntersectionLine &l, const IntersectionLine &r) {
+-                    return std::make_tuple(l.edge_a_id, l.edge_b_id, l.a_id, l.b_id, l.a.x(), l.a.y(), l.b.x(), l.b.y(), l.edge_type, l.flags) <
+-                           std::make_tuple(r.edge_a_id, r.edge_b_id, r.a_id, r.b_id, r.a.x(), r.a.y(), r.b.x(), r.b.y(), r.edge_type, r.flags);
+-                });
+-        });
++    sort_lines_canonically(lines);
+     return lines;
+ }
+ 
++#ifdef SLIC3R_WITH_SNAM
++// SNAM: exact slicing. The mesh vertices (float), params.trafo (double) and the zs (float) are taken
++// as exact rationals; which side of a plane each vertex lies on is decided exactly, and each
++// intersection point is rounded once to coord_t. Same output format as slice_make_lines().
++// Enabled at run time with SNAM_EXACT_SLICE=1.
++static bool snam_exact_slice_enabled()
++{
++    static const bool enabled = [] {
++        const char *e = std::getenv("SNAM_EXACT_SLICE");
++        return e != nullptr && e[0] == '1';
++    }();
++    return enabled;
++}
++
++template<typename ThrowOnCancel>
++static bool slice_make_lines_snam(
++    const indexed_triangle_set                      &mesh,
++    const Transform3d                               &trafo,
++    const std::vector<Vec3i32>                        &face_edge_ids,
++    const std::vector<float>                        &zs,
++    std::vector<IntersectionLines>                  &lines,
++    const ThrowOnCancel                              throw_on_cancel_fn)
++{
++    static_assert(sizeof(stl_vertex) == 3 * sizeof(float), "stl_vertex must be 3 packed floats");
++    double m[12];
++    for (int i = 0; i < 3; ++ i)
++        for (int j = 0; j < 4; ++ j)
++            m[4 * i + j] = trafo.matrix()(i, j);
++    snam_slice_ctx ctx;
++    if (snam_slice_init(&ctx, reinterpret_cast<const float*>(mesh.vertices.data()), mesh.vertices.size(), m,
++                        int64_t(std::llround(1. / SCALING_FACTOR))) != SNAM_OK)
++        return false;
++    lines.assign(zs.size(), IntersectionLines());
++    std::array<std::mutex, 64> lines_mutex;
++    std::atomic<bool>          failed { false };
++    tbb::parallel_for(
++        tbb::blocked_range<int>(0, int(mesh.indices.size())),
++        [&](const tbb::blocked_range<int> &range) {
++            for (int face_idx = range.begin(); face_idx < range.end() && ! failed; ++ face_idx) {
++                if ((face_idx & 0x0ffff) == 0)
++                    throw_on_cancel_fn();
++                const int idx[3]      = { mesh.indices[face_idx](0), mesh.indices[face_idx](1), mesh.indices[face_idx](2) };
++                const int edge_ids[3] = { face_edge_ids[face_idx](0), face_edge_ids[face_idx](1), face_edge_ids[face_idx](2) };
++                float zlo, zhi;
++                snam_slice_face_zrange(&ctx, idx, &zlo, &zhi);
++                auto min_layer = std::lower_bound(zs.begin(), zs.end(), zlo);
++                auto max_layer = std::upper_bound(min_layer, zs.end(), zhi);
++                // Ignore horizontal triangles, as slice_facet_at_zs() does.
++                if (min_layer == max_layer || snam_slice_is_horizontal(&ctx, idx))
++                    continue;
++                const int lowest = snam_slice_lowest(&ctx, idx);
++                for (auto it = min_layer; it != max_layer; ++ it) {
++                    snam_slice_line sl;
++                    snam_status     st;
++                    if (snam_slice_facet(&ctx, *it, idx, edge_ids, lowest, &sl, &st) == SNAM_FACET_SLICING) {
++                        IntersectionLine il;
++                        il.a         = Point(coord_t(sl.a[0]), coord_t(sl.a[1]));
++                        il.b         = Point(coord_t(sl.b[0]), coord_t(sl.b[1]));
++                        il.a_id      = sl.a_id;
++                        il.b_id      = sl.b_id;
++                        il.edge_a_id = sl.edge_a_id;
++                        il.edge_b_id = sl.edge_b_id;
++                        il.edge_type = sl.edge_type == SNAM_EDGE_TOP    ? IntersectionLine::FacetEdgeType::Top :
++                                       sl.edge_type == SNAM_EDGE_BOTTOM ? IntersectionLine::FacetEdgeType::Bottom :
++                                                                          IntersectionLine::FacetEdgeType::General;
++                        size_t slice_id = it - zs.begin();
++                        boost::lock_guard<std::mutex> l(lines_mutex[slice_id % lines_mutex.size()]);
++                        lines[slice_id].emplace_back(il);
++                    } else if (st != SNAM_OK)
++                        failed = true;
++                }
++            }
++        });
++    snam_slice_free(&ctx);
++    if (failed) {
++        BOOST_LOG_TRIVIAL(error) << "SNAM exact slicing failed, falling back to float slicing";
++        return false;
++    }
++    sort_lines_canonically(lines);
++    return true;
++}
++#endif // SLIC3R_WITH_SNAM
++
+ template<typename TransformVertex, typename FaceFilter>
+ static inline IntersectionLines slice_make_lines(
+     const std::vector<stl_vertex>                   &mesh_vertices,
+@@ -2014,6 +2109,11 @@ std::vector<Polygons> slice_mesh(
+         std::vector<Vec3i32> face_edge_ids = its_face_edge_ids(mesh);
+         // Orca: Keep the coplanarity classification aligned with the edge IDs used to chain this slice.
+         coplanar = coplanar_edges(mesh, face_edge_ids, params.trafo);
++#ifdef SLIC3R_WITH_SNAM
++        if (snam_exact_slice_enabled() && slice_make_lines_snam(mesh, params.trafo, face_edge_ids, zs, lines, throw_on_cancel)) {
++            // lines filled by the exact slicer.
++        } else
++#endif
+         if (zs.size() <= 1) {
+             // It likely is not worthwile to copy the vertices. Apply the transformation in place.
+             if (is_identity(params.trafo)) {
