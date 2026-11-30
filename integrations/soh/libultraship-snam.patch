@@ -1,0 +1,378 @@
+diff --git a/include/fast/interpreter.h b/include/fast/interpreter.h
+index 4c6a705..abda4c2 100644
+--- a/include/fast/interpreter.h
++++ b/include/fast/interpreter.h
+@@ -228,6 +228,8 @@ struct RawTexMetadata {
+     Fast::TextureType type;
+ };
+ 
++#include "fast/snam_mtx.h"
++
+ #define MAX_LIGHTS 32
+ #define MAX_VERTICES 64
+ 
+@@ -238,6 +240,14 @@ struct RSP {
+     float MP_matrix[4][4];
+     float P_matrix[4][4];
+ 
++#ifdef SNAM_MTX_AVAILABLE
++    // SNAM: as mesmas matrizes em inteiros exatos (s15.16 sem perda)
++    snam_mtx snam_mv[11];
++    snam_mtx snam_p;
++    snam_mtx snam_mp;
++    float snam_mp_scale;
++#endif
++
+     F3DLight_t lookat[2];
+     F3DLight current_lights[MAX_LIGHTS + 1];
+     float current_lights_coeffs[MAX_LIGHTS][3];
+@@ -444,6 +454,7 @@ class Interpreter {
+ 
+     void GfxSpMatrix(uint8_t params, const int32_t* addr);
+     void GfxSpPopMatrix(uint32_t count);
++    void SnamUpdateMP();
+     void GfxSpVertex(size_t numVertices, size_t destIndex, const F3DVtx* vertices);
+     void GfxSpModifyVertex(uint16_t vtxIdx, uint8_t where, uint32_t val);
+     void GfxSpTri1(uint8_t vtx1Idx, uint8_t vtx2Idx, uint8_t vtx3Idx, bool isRect);
+diff --git a/include/fast/snam_mtx.h b/include/fast/snam_mtx.h
+new file mode 100644
+index 0000000..74d4abc
+--- /dev/null
++++ b/include/fast/snam_mtx.h
+@@ -0,0 +1,126 @@
++/*
++ * Matrizes exatas para o pipeline de vértices do Fast3D (libultraship).
++ *
++ * No GBI original as matrizes chegam em ponto fixo s15.16 e os vértices em
++ * int16. Os dois são racionais exatos: k/2^16 e n. Aqui cada matriz guarda
++ * numeradores inteiros sobre 2^shift, produtos de matrizes e a transformação
++ * de vértices são feitos em inteiros sem perda, e a coordenada de recorte
++ * (x, y, z, w) só arredonda uma vez, no fim, para float.
++ *
++ * Se um produto não couber em 128 bits, a matriz é marcada como inexata e o
++ * chamador volta para o caminho float. Só cabeçalho; C99 ou C++, GCC/Clang.
++ */
++#ifndef SNAM_MTX_H
++#define SNAM_MTX_H
++
++#include <math.h>
++#include <stdint.h>
++#include <string.h>
++
++#if defined(__SIZEOF_INT128__)
++#define SNAM_MTX_AVAILABLE 1
++
++__extension__ typedef __int128 snam_mtx_i128;
++__extension__ typedef unsigned __int128 snam_mtx_u128;
++
++typedef struct {
++    snam_mtx_i128 n[4][4];  /* valor real = n / 2^shift */
++    int64_t hi[4][4], lo[4][4]; /* n = hi·2^32 + lo, lo ∈ [0, 2^32), quando bits ≤ 63 */
++    int shift;
++    int bits;               /* bits do maior |n| */
++    int ok;                 /* 0 = inexata, use o caminho float */
++} snam_mtx;
++
++static inline int snam_mtx_bitlen(snam_mtx_i128 v) {
++    snam_mtx_u128 a = v < 0 ? (snam_mtx_u128)0 - (snam_mtx_u128)v : (snam_mtx_u128)v;
++    uint64_t hi = (uint64_t)(a >> 64), lo = (uint64_t)a;
++    if (hi) return 128 - __builtin_clzll(hi);
++    return lo ? 64 - __builtin_clzll(lo) : 0;
++}
++
++static inline void snam_mtx_measure(snam_mtx *m) {
++    int b = 0;
++    for (int i = 0; i < 4; i++)
++        for (int j = 0; j < 4; j++) {
++            int t = snam_mtx_bitlen(m->n[i][j]);
++            if (t > b) b = t;
++        }
++    m->bits = b;
++    if (b <= 63)
++        for (int i = 0; i < 4; i++)
++            for (int j = 0; j < 4; j++) {
++                const int64_t v = (int64_t)m->n[i][j];
++                m->hi[i][j] = v >> 32;                      /* deslocamento aritmético */
++                m->lo[i][j] = (int64_t)((uint64_t)v & 0xffffffffu);
++            }
++}
++
++/* Matriz s15.16 já desempacotada: k[i][j] é o inteiro de 32 bits do valor. */
++static inline void snam_mtx_from_fixed(snam_mtx *m, int32_t k[4][4]) {
++    for (int i = 0; i < 4; i++)
++        for (int j = 0; j < 4; j++) m->n[i][j] = k[i][j];
++    m->shift = 16;
++    m->ok = 1;
++    snam_mtx_measure(m);
++}
++
++/* res = a × b (mesma convenção do MatrixMul do Fast3D). res pode ser a ou b. */
++static inline void snam_mtx_mul(snam_mtx *res, const snam_mtx *a, const snam_mtx *b) {
++    if (!a->ok || !b->ok || a->bits + b->bits + 2 > 126) {
++        res->ok = 0;
++        res->shift = 0;
++        res->bits = 0;
++        return;
++    }
++    snam_mtx_i128 t[4][4];
++    for (int i = 0; i < 4; i++)
++        for (int j = 0; j < 4; j++)
++            t[i][j] = a->n[i][0] * b->n[0][j] + a->n[i][1] * b->n[1][j] + a->n[i][2] * b->n[2][j] +
++                      a->n[i][3] * b->n[3][j];
++    memcpy(res->n, t, sizeof t);
++    res->shift = a->shift + b->shift;
++    res->ok = 1;
++    snam_mtx_measure(res);
++}
++
++/* Um vértice cabe sem estouro: 3 produtos por int16 mais a translação. */
++static inline int snam_mtx_vertex_ok(const snam_mtx *m) { return m->ok && m->bits + 18 <= 126; }
++
++/* Inteiro de 128 bits sobre 2^shift → float com um único arredondamento.
++ * A conversão de inteiro para float arredonda certo (para o mais próximo);
++ * a escala por scale = 2^-shift é exata enquanto o resultado é normal.
++ * O caso comum cabe em int64 e vira uma instrução (cvtsi2ss). */
++static inline float snam_mtx_to_float(snam_mtx_i128 v, float scale) {
++    if (__builtin_expect((snam_mtx_u128)(v + ((snam_mtx_i128)1 << 63)) < ((snam_mtx_u128)1 << 64), 1))
++        return (float)(int64_t)v * scale;
++    return (float)v * scale;
++}
++
++/* 2^-shift como float (exato para shift ≤ 126). */
++static inline float snam_mtx_scale(const snam_mtx *m) { return ldexpf(1.0f, -m->shift); }
++
++/* (x, y, z, w) de recorte do vértice ob com a matriz m: out[c] = Σ ob[k]·m[k][c] + m[3][c].
++ * scale = snam_mtx_scale(m), calculado uma vez por matriz. */
++static inline void snam_mtx_vertex(float out[4], const snam_mtx *m, float scale, const int16_t ob[3]) {
++    const int64_t o0 = ob[0], o1 = ob[1], o2 = ob[2];
++    if (__builtin_expect(m->bits <= 63, 1)) {
++        /* Só int64: com |ob| < 2^15 e |hi| < 2^31, as duas somas cabem
++         * (|h| < 2^48, |l| < 2^50). v = h·2^32 + l é exato. */
++        for (int c = 0; c < 4; c++) {
++            const int64_t h = o0 * m->hi[0][c] + o1 * m->hi[1][c] + o2 * m->hi[2][c] + m->hi[3][c];
++            const int64_t l = o0 * m->lo[0][c] + o1 * m->lo[1][c] + o2 * m->lo[2][c] + m->lo[3][c];
++            const int64_t t = h + (l >> 32);                 /* v ∈ [t·2^32, (t+1)·2^32) */
++            if (__builtin_expect(t >= -((int64_t)1 << 31) && t < ((int64_t)1 << 31), 1))
++                out[c] = (float)(int64_t)(((uint64_t)h << 32) + (uint64_t)l) * scale;
++            else
++                out[c] = (float)(((snam_mtx_i128)h << 32) + l) * scale;
++        }
++        return;
++    }
++    for (int c = 0; c < 4; c++) {
++        const snam_mtx_i128 v = o0 * m->n[0][c] + o1 * m->n[1][c] + o2 * m->n[2][c] + m->n[3][c];
++        out[c] = snam_mtx_to_float(v, scale);
++    }
++}
++#endif
++#endif
+diff --git a/src/fast/interpreter.cpp b/src/fast/interpreter.cpp
+index 730b6f2..a01acef 100644
+--- a/src/fast/interpreter.cpp
++++ b/src/fast/interpreter.cpp
+@@ -42,6 +42,27 @@
+ 
+ #include <spdlog/fmt/fmt.h>
+ 
++// SNAM: SNAM_EXACT=1 transforma vértices com matrizes exatas (um único
++// arredondamento por coordenada); SNAM_EXACT_STATS=1 compara os dois caminhos
++// e escreve um resumo a cada 600 frames, sem mudar o que é desenhado.
++static int SnamMode() {
++    static int mode = -1;
++    if (mode < 0) {
++        const char* e = getenv("SNAM_EXACT");
++        const char* s = getenv("SNAM_EXACT_STATS");
++        mode = (e && e[0] == '1' ? 1 : 0) | (s && s[0] == '1' ? 2 : 0);
++        if (mode) {
++            fprintf(stderr, "[snam] vértices: %s%s\n", (mode & 1) ? "exatos" : "float (original)",
++                    (mode & 2) ? ", comparando os dois caminhos" : "");
++        }
++    }
++    return mode;
++}
++static struct {
++    uint64_t vertices, exact, differ, frames;
++    double max_depth_steps;
++} gSnamStats;
++
+ #ifdef _WIN32
+ #include <windows.h>
+ #endif
+@@ -1484,6 +1505,10 @@ void Interpreter::CalculateNormalDir(const F3DLight_t* light, float coeffs[3]) {
+ 
+ void Interpreter::GfxSpMatrix(uint8_t parameters, const int32_t* addr) {
+     float matrix[4][4];
++#ifdef SNAM_MTX_AVAILABLE
++    int32_t fixed[4][4];
++    int fixed_ok = 1;
++#endif
+ 
+     if (auto it = mCurMtxReplacements->find((Mtx*)addr); it != mCurMtxReplacements->end()) {
+         for (int i = 0; i < 4; i++) {
+@@ -1491,6 +1516,9 @@ void Interpreter::GfxSpMatrix(uint8_t parameters, const int32_t* addr) {
+                 float v = it->second.mf[i][j];
+                 int as_int = (int)(v * 65536.0f);
+                 matrix[i][j] = as_int * (1.0f / 65536.0f);
++#ifdef SNAM_MTX_AVAILABLE
++                fixed[i][j] = as_int;
++#endif
+             }
+         }
+     } else {
+@@ -1502,13 +1530,28 @@ void Interpreter::GfxSpMatrix(uint8_t parameters, const int32_t* addr) {
+                 uint32_t frac_part = addr[8 + i * 2 + j / 2];
+                 matrix[i][j] = (int32_t)((int_part & 0xffff0000) | (frac_part >> 16)) / 65536.0f;
+                 matrix[i][j + 1] = (int32_t)((int_part << 16) | (frac_part & 0xffff)) / 65536.0f;
++#ifdef SNAM_MTX_AVAILABLE
++                fixed[i][j] = (int32_t)((int_part & 0xffff0000) | (frac_part >> 16));
++                fixed[i][j + 1] = (int32_t)((int_part << 16) | (frac_part & 0xffff));
++#endif
+             }
+         }
+ #else
+         // For a modified GBI where fixed point values are replaced with floats
+         memcpy(matrix, addr, sizeof(matrix));
++#ifdef SNAM_MTX_AVAILABLE
++        fixed_ok = 0;
++#endif
+ #endif
+     }
++#ifdef SNAM_MTX_AVAILABLE
++    snam_mtx exact;
++    if (fixed_ok) {
++        snam_mtx_from_fixed(&exact, fixed);
++    } else {
++        exact.ok = 0;
++    }
++#endif
+ 
+     const int8_t mtx_projection = get_attr(MTX_PROJECTION);
+     const int8_t mtx_load = get_attr(MTX_LOAD);
+@@ -1517,26 +1560,56 @@ void Interpreter::GfxSpMatrix(uint8_t parameters, const int32_t* addr) {
+     if (parameters & mtx_projection) {
+         if (parameters & mtx_load) {
+             memcpy(mRsp->P_matrix, matrix, sizeof(matrix));
++#ifdef SNAM_MTX_AVAILABLE
++            mRsp->snam_p = exact;
++#endif
+         } else {
+             MatrixMul(mRsp->P_matrix, matrix, mRsp->P_matrix);
++#ifdef SNAM_MTX_AVAILABLE
++            snam_mtx_mul(&mRsp->snam_p, &exact, &mRsp->snam_p);
++#endif
+         }
+     } else { // G_MTX_MODELVIEW
+         if ((parameters & mtx_push) && mRsp->modelview_matrix_stack_size < 11) {
+             ++mRsp->modelview_matrix_stack_size;
+             memcpy(mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1],
+                    mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 2], sizeof(matrix));
++#ifdef SNAM_MTX_AVAILABLE
++            mRsp->snam_mv[mRsp->modelview_matrix_stack_size - 1] = mRsp->snam_mv[mRsp->modelview_matrix_stack_size - 2];
++#endif
+         }
+         if (parameters & mtx_load) {
+             if (mRsp->modelview_matrix_stack_size == 0)
+                 ++mRsp->modelview_matrix_stack_size;
+             memcpy(mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1], matrix, sizeof(matrix));
++#ifdef SNAM_MTX_AVAILABLE
++            mRsp->snam_mv[mRsp->modelview_matrix_stack_size - 1] = exact;
++#endif
+         } else {
+             MatrixMul(mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1], matrix,
+                       mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1]);
++#ifdef SNAM_MTX_AVAILABLE
++            snam_mtx_mul(&mRsp->snam_mv[mRsp->modelview_matrix_stack_size - 1], &exact,
++                         &mRsp->snam_mv[mRsp->modelview_matrix_stack_size - 1]);
++#endif
+         }
+         mRsp->lights_changed = 1;
+     }
+     MatrixMul(mRsp->MP_matrix, mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1], mRsp->P_matrix);
++    SnamUpdateMP();
++}
++
++void Interpreter::SnamUpdateMP() {
++#ifdef SNAM_MTX_AVAILABLE
++    if (mRsp->modelview_matrix_stack_size == 0) {
++        mRsp->snam_mp.ok = 0;
++        return;
++    }
++    snam_mtx_mul(&mRsp->snam_mp, &mRsp->snam_mv[mRsp->modelview_matrix_stack_size - 1], &mRsp->snam_p);
++    if (mRsp->snam_mp.ok) {
++        mRsp->snam_mp_scale = snam_mtx_scale(&mRsp->snam_mp);
++    }
++#endif
+ }
+ 
+ void Interpreter::GfxSpPopMatrix(uint32_t count) {
+@@ -1546,6 +1619,7 @@ void Interpreter::GfxSpPopMatrix(uint32_t count) {
+             if (mRsp->modelview_matrix_stack_size > 0) {
+                 MatrixMul(mRsp->MP_matrix, mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1],
+                           mRsp->P_matrix);
++                SnamUpdateMP();
+             }
+         }
+     }
+@@ -1578,6 +1652,12 @@ void Interpreter::AdjustWidthHeightForScale(uint32_t& width, uint32_t& height, u
+ }
+ 
+ void Interpreter::GfxSpVertex(size_t n_vertices, size_t dest_index, const F3DVtx* vertices) {
++    const int snam_mode = SnamMode();
++#if defined(SNAM_MTX_AVAILABLE) && !defined(GBI_FLOATS)
++    const bool snam_exact = snam_mode && snam_mtx_vertex_ok(&mRsp->snam_mp);
++#else
++    const bool snam_exact = false;
++#endif
+     for (size_t i = 0; i < n_vertices; i++, dest_index++) {
+         const F3DVtx_t* v = &vertices[i].v;
+         const F3DVtx_tn* vn = &vertices[i].n;
+@@ -1595,6 +1675,34 @@ void Interpreter::GfxSpVertex(size_t n_vertices, size_t dest_index, const F3DVtx
+                   v->ob[2] * mRsp->MP_matrix[2][2] + mRsp->MP_matrix[3][2];
+         float w = v->ob[0] * mRsp->MP_matrix[0][3] + v->ob[1] * mRsp->MP_matrix[1][3] +
+                   v->ob[2] * mRsp->MP_matrix[2][3] + mRsp->MP_matrix[3][3];
++#if defined(SNAM_MTX_AVAILABLE) && !defined(GBI_FLOATS)
++        if (snam_mode) {
++            gSnamStats.vertices++;
++        }
++        if (snam_exact) {
++            float e[4];
++            const int16_t ob[3] = { (int16_t)v->ob[0], (int16_t)v->ob[1], (int16_t)v->ob[2] };
++            snam_mtx_vertex(e, &mRsp->snam_mp, mRsp->snam_mp_scale, ob);
++            gSnamStats.exact++;
++            if (snam_mode & 2) {
++                if (x != e[0] || y != e[1] || z != e[2] || w != e[3]) {
++                    gSnamStats.differ++;
++                }
++                if (e[3] > 1.0f && w > 1.0f) {
++                    const double dz = fabs((double)z / w - (double)e[2] / e[3]) / 2 * 16777216.0;
++                    if (dz > gSnamStats.max_depth_steps) {
++                        gSnamStats.max_depth_steps = dz;
++                    }
++                }
++            }
++            if (snam_mode & 1) {
++                x = e[0];
++                y = e[1];
++                z = e[2];
++                w = e[3];
++            }
++        }
++#endif
+ 
+         float world_pos[3] = { 0.0 };
+         if (mRsp->geometry_mode & G_LIGHTING_POSITIONAL) {
+@@ -5210,6 +5318,14 @@ void Interpreter::Run(Gfx* commands, const std::unordered_map<Mtx*, MtxF>& mtx_r
+ }
+ 
+ void Interpreter::EndFrame() {
++    if (SnamMode() && ++gSnamStats.frames % 600 == 0) {
++        fprintf(stderr,
++                "[snam] %llu frames: %llu vértices, %.1f%% pelo caminho exato, %llu diferentes do float, "
++                "profundidade até %.1f passos de 24 bits\n",
++                (unsigned long long)gSnamStats.frames, (unsigned long long)gSnamStats.vertices,
++                gSnamStats.vertices ? 100.0 * (double)gSnamStats.exact / (double)gSnamStats.vertices : 0.0,
++                (unsigned long long)gSnamStats.differ, gSnamStats.max_depth_steps);
++    }
+     mRapi->EndFrame();
+     mWapi->SwapBuffersBegin();
+     mRapi->FinishRender();
