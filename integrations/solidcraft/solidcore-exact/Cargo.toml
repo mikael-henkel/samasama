@@ -1,0 +1,19 @@
+[package]
+name = "solidcore-exact"
+description = "Exact (rational) measures of B-rep records: mass properties of planar bodies computed exactly and rounded once, ported from SNAM's exact-number core. No unsafe, no dependencies but the record."
+edition = "2024"
+license.workspace = true
+version.workspace = true
+rust-version = "1.88"
+publish = false
+
+[dependencies]
+solidcore-record = { path = "../solidcore-record" }
+
+[dev-dependencies]
+solidcore = { path = "../solidcore" }
+solidcore-ops = { path = "../solidcore-ops" }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[lints]
+workspace = true
