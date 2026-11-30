@@ -137,3 +137,6 @@ endif()
 add_executable(fuzz_diff fuzz/fuzz_diff.c)
 target_link_libraries(fuzz_diff PRIVATE snam snam_flags)
 add_test(NAME fuzz_diff COMMAND fuzz_diff 2000 1)
+
+# Integração com o OrcaSlicer (integrations/orca).
+add_subdirectory(integrations/orca)
