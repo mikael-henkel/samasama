@@ -167,15 +167,37 @@ int main(void) {
         char buf[8192];
         FILE *f;
         size_t len;
-        /* √2 sobrando: não é racional */
+        /* √2 sobrando: antes era recusado; agora o ponto ganha o eixo √2
+           (modo algébrico) e a saída projeta com snam/rt_alg.h */
         snam_ir_init(&ir);
         a = snam_ir_input(&ir, 0);
         snam_ir_input_range(&ir, 0, -10, 10);
         snam_ir_output(&ir, snam_ir_mul(&ir, a, snam_ir_const(&ir, &s2)));
         f = tmpfile();
-        CHECK(snam_ir_emit_c_ratio(&ir, f, "g") == SNAM_ENOTREPR);
+        CHECK(snam_ir_emit_c_ratio(&ir, f, "g") == SNAM_OK);
+        rewind(f);
+        len = fread(buf, 1, sizeof buf - 1, f);
+        buf[len] = 0;
+        CHECK(strstr(buf, "snam_rt_alg_done(") != NULL);
+        CHECK(strstr(buf, "snam_rt_alg_exact(c, &g_b0, r)") != NULL);
+        CHECK(strstr(buf, "modo algébrico") != NULL);
         fclose(f);
         snam_ir_clear(&ir);
+        /* π não é algébrico: continua recusado */
+        {
+            snam_num pi;
+            snam_num_init(&pi);
+            snam_num_set_pi(&pi);
+            snam_ir_init(&ir);
+            a = snam_ir_input(&ir, 0);
+            snam_ir_input_range(&ir, 0, -10, 10);
+            snam_ir_output(&ir, snam_ir_mul(&ir, a, snam_ir_const(&ir, &pi)));
+            f = tmpfile();
+            CHECK(snam_ir_emit_c_ratio(&ir, f, "g") == SNAM_ENOTREPR);
+            fclose(f);
+            snam_ir_clear(&ir);
+            snam_num_clear(&pi);
+        }
         /* entrada sem faixa */
         snam_ir_init(&ir);
         snam_ir_output(&ir, snam_ir_add(&ir, snam_ir_input(&ir, 0), snam_ir_const_q(&ir, 1, 3)));

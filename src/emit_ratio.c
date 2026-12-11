@@ -137,6 +137,13 @@ snam_status snam_ir_emit_c_ratio(const snam_ir *ir, FILE *f, const char *name) {
     unsigned char *live = snam_ir_live_nodes(ir);
     rinfo *R = calloc(ir->n ? ir->n : 1, sizeof *R);
     if (!live || !R) { free(live); free(R); return SNAM_ENOMEM; }
+    /* constante irracional viva: o ponto ganha eixos além do 1 (modo algébrico) */
+    for (uint32_t i = 0; i < ir->n; i++)
+        if (live[i] && ir->nodes[i].op == SNAM_OP_CONST && !snam_num_is_rational(&ir->consts[ir->nodes[i].aux])) {
+            free(live);
+            free(R);
+            return snam_ir_emit_c_alg(ir, f, name);
+        }
     for (uint32_t i = 0; i < ir->n; i++) if (live[i]) mpz_inits(R[i].d, R[i].lo, R[i].hi, NULL);
 
     mpz_t L, fa, fb, alo, ahi, blo, bhi, p[4];

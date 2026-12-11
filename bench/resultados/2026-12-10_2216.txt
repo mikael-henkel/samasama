@@ -1,0 +1,187 @@
+SNAM: roteiro padrão de comparativos
+data:        2026-12-10 22:16
+versão:      equacao c1d9798 + alterações não salvas no git
+processador: Genuine Intel(R) CPU 0000 @ 1.80GHz
+compilador:  cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+medido em:   taskset -c 2
+MPFR:        /home/mikael-henkel/Documents/Codex/.mpfr-local
+FLINT:       /home/mikael-henkel/Documents/Codex/.flint-local
+anterior:    /home/mikael-henkel/Documents/Codex/samasama
+
+==================== compilação e testes ====================
+
+100% tests passed, 0 tests failed out of 16
+
+==================== 1. contra o computador comum (float, double, long double, __float128) ====================
+
+SNAM contra ponto flutuante IEEE 754 (o padrão do computador)
+
+== 1. Igualdades que são verdadeiras na matemática ==
+   (V = o sistema diz que é igual; F = diz que é diferente)
+
+                                     float      double long double  __float128        SNAM
+0,1 + 0,2 = 0,3                          V           F           V           F           V
+√2 · √2 = 2                              F           F           F           F           V
+√2 · √3 = √6                             F           F           V           V           V
+(√2 + 1)·(√2 − 1) = 1                    V           F           F           F           V
+∛2 · ∛2 · ∛2 = 2                         F           F           F           V           V
+(1/2)² + (√3/2)² = 1                     V           F           V           V           V
+cos²15° + sen²15° = 1                    F           V           F           V           V
+√8 = 2·√2                                V           V           V           V           V
+φ² = φ + 1, φ = (1 + √5)/2               F           V           V           V           V
+1/(√2 − 1) = √2 + 1                      V           F           F           F           V
+acertos                               5/10        3/10        5/10        6/10       10/10
+
+(a + b√2)·(a − b√2) = a² − 2b², a e b inteiros sorteados de 1 a 1000, 1000000 sorteios:
+   float        diz que é diferente em  570840 casos ( 57.1%)
+   double       diz que é diferente em  651181 casos ( 65.1%)
+   long double  diz que é diferente em  606500 casos ( 60.6%)
+   __float128   diz que é diferente em  679310 casos ( 67.9%)
+   SNAM         diz que é diferente em       0 casos (  0.0%)   [225 ns por conferência]
+
+== 2. Recorrência que cancela: x(k+1) = x(k−1) − 2·x(k), resposta exata (√2 − 1)^k ==
+   (erro relativo; LIXO = erro maior que o próprio valor)
+
+    k  valor certo double calcula          float         double    long double     __float128     SNAM
+    5    1.219e-02      1.219e-02          6e-05          2e-13          9e-17          2e-31        0
+   10    1.487e-04      1.487e-04          4e-01          2e-09          6e-13          2e-27        0
+   15    1.813e-06      1.813e-06     3e+03 LIXO          1e-05          4e-09          1e-23        0
+   20    2.210e-08      2.056e-08     2e+07 LIXO          7e-02          3e-05          7e-20        0
+   30    3.286e-12     -1.040e-05     8e+14 LIXO     3e+06 LIXO     1e+03 LIXO          3e-12        0
+   40    4.886e-16     -6.995e-02     4e+22 LIXO     1e+14 LIXO     6e+10 LIXO          1e-04        0
+   50    7.265e-20     -4.705e+02     2e+30 LIXO     6e+21 LIXO     3e+18 LIXO     6e+03 LIXO        0
+   60    1.080e-23     -3.164e+06     7e+37 LIXO     3e+29 LIXO     1e+26 LIXO     3e+11 LIXO        0
+   80    2.388e-31     -1.432e+14     2e+53 LIXO     6e+44 LIXO     2e+41 LIXO     6e+26 LIXO        0
+  100    5.278e-39     -6.476e+21     3e+68 LIXO     1e+60 LIXO     5e+56 LIXO     1e+42 LIXO        0
+  150    3.834e-58     -8.915e+40     3e+57 LIXO     2e+98 LIXO     9e+94 LIXO     2e+80 LIXO        0
+  200    2.785e-77     -1.227e+60     4e+76 LIXO    4e+136 LIXO    2e+133 LIXO    4e+118 LIXO        0
+
+primeiro passo em que vira LIXO:  float k=11  double k=22  long double k=26  __float128 k=46  SNAM nunca
+SNAM: 199 passos em 77.9 µs; x(200) confere com (√2 − 1)^200 calculado direto: sim
+
+== 3. Girar o ponto (1, 0) de 15° em 15°: a cada volta (24 passos) ele deveria voltar a (1, 0) ==
+   (distância até (1, 0) depois de n voltas)
+
+    voltas        float       double  long double   __float128         SNAM
+         1      6.1e-07      9.9e-16      3.8e-19      2.4e-34    0 (exato)
+        10      6.0e-07      1.5e-15      1.1e-18      3.1e-34    0 (exato)
+       100      6.0e-07      1.5e-15      1.1e-18      3.1e-34    0 (exato)
+      1000      6.0e-07      1.5e-15      1.1e-18      3.1e-34    0 (exato)
+     10000      6.0e-07      1.5e-15      1.1e-18      3.1e-34    0 (exato)
+    100000      6.0e-07      1.5e-15      1.1e-18      3.1e-34      (igual)
+   1000000      6.0e-07      1.5e-15      1.1e-18      3.1e-34      (igual)
+  ns/passo          2.6          2.7          2.4         94.2          363
+SNAM rodou 10000 voltas; o estado depois de cada volta é exatamente o inicial,
+então as voltas seguintes repetem o mesmo resultado.
+
+== 4. Colinearidade: três pontos (k, k·√2) da reta y = √2·x, k inteiro até ±1 milhão ==
+   (o determinante de orientação deveria dar 0 sempre; 1000000 trios)
+
+                diz alinhados     diz horário diz anti-horário
+float                   40.8%            29.6%            29.6%
+double                  40.9%            29.5%            29.6%
+long double             40.8%            29.6%            29.6%
+__float128              40.8%            29.6%            29.6%
+SNAM                   100.0%             0.0%             0.0%   [289 ns por teste]
+
+== 5. Girar 15° uma grade equilátera (pontos i + j·(1/2, √3/2), |i|, |j| até 2^20) ==
+   (acerto = resultado idêntico ao valor exato arredondado corretamente;
+    float é comparado com o arredondamento correto em float)
+
+                            ns/ponto         acertos erro máx (ulps)
+float                           1.80       4863/8192        705   
+double                          1.54       4510/8192       2377   o padrão
+long double                     2.36       8187/8192          1   mais bits, sem garantia
+__float128                    208.43       8192/8192          0   mais bits, sem garantia
+SNAM (código gerado)          12.17       8192/8192          0   exato, com garantia
+SNAM (biblioteca)             970.41       8192/8192          0   exato, com garantia
+
+==================== 2. contra MPFR (ponto flutuante com precisão escolhida) ====================
+
+SNAM contra MPFR 4.2.2 (precisão arbitrária, arredondamento correto)
+
+== A. As respostas do SNAM conferidas com o MPFR a milhares de bits ==
+
+(√2 − 1)^k, k de 1 a 400: SNAM igual ao MPFR (20000 bits) em 400 de 400
+grade girada 15°: SNAM igual ao MPFR (400 bits) em 8192 de 8192 coordenadas
+(√2 − 1)^30000 · 2^38146: SNAM 0x1.520189ea98137p-1 em 0.3 ms, MPFR (200000 bits) 0x1.520189ea98137p-1: iguais
+
+== B. O MPFR nos mesmos testes, em várias precisões ==
+
+precisão (bits)                                    53       113       256      1024      4096      SNAM
+1. igualdades verdadeiras que ele confirma        4/10      6/10      5/10      6/10      7/10     10/10
+2. recorrência: passo em que vira lixo             22        46       102       404      1613     nunca
+4. colinearidade: diz alinhados                  40.9%     41.0%     40.8%     40.7%     41.0%    100.0%
+   ns por teste                                    200       222       382       551      1291 (ver bench_padrao)
+
+5. grade girada 15°: arredondando para double no fim
+                            ns/ponto         acertos
+MPFR 53 bits                   201.7       4510/8192
+MPFR 64 bits                   171.1       8187/8192
+MPFR 113 bits                  229.3       8192/8192
+MPFR 256 bits                  356.4       8192/8192
+MPFR 1024 bits                 772.1       8192/8192
+SNAM (código gerado)           12.1       8192/8192
+
+==================== 3. contra FLINT (aritmética exata) ====================
+
+SNAM contra FLINT 3.6.0 (exato: nf, qqbar, ca)
+
+                                                     SNAM         FLINT nf      FLINT qqbar         FLINT ca
+1. igualdades verdadeiras confirmadas               10/10                —            10/10            10/10
+   (a+b√2)(a−b√2) = a²−2b², 20 mil vezes           erra 0           erra 0           erra 0           erra 0
+   tempo por conferência                           214 ns            78 ns           9.3 µs           125 ns
+2. recorrência, 200 passos: tempo                 41.9 µs          14.9 µs          12.8 ms          60.4 µs
+   resultado (em double)                     exato, igual exato, sem valor     exato, igual     exato, igual
+2. recorrência, 2000 passos: tempo               309.8 µs         202.5 µs         909.0 ms         404.8 µs
+   resultado (em double)                     exato, igual exato, sem valor     exato, igual     exato, igual
+   (√2−1)^30000·2^38146 em double: tempo         583.9 µs                —          78.2 ms          67.1 µs
+   valor                                         0.660168                —            igual            igual
+3. girar 15°, 100 voltas: volta a (1,0)             exato            exato            exato            exato
+   tempo por passo                                 347 ns           716 ns         156.7 µs           7.7 µs
+4. colinearidade, 20 mil trios             100% alinhados   100% alinhados   100% alinhados   100% alinhados
+   tempo por teste                                 288 ns           188 ns          21.7 µs           211 ns
+5. grade girada 15°: acertos                    8192/8192                —        8192/8192        8192/8192
+   tempo por ponto (biblioteca)                    880 ns                —         821.2 µs         279.3 µs
+   SNAM código gerado: 12 ns por ponto, 8192/8192 acertos
+
+6. custo por conta, x = (√2−1)^k e y = (√2+1)^k (ns)
+        k   bits |   + SNAM     + nf     + ca |  × SNAM    × nf    × ca | x² SNAM   x² nf |  dbl SNAM    dbl ca
+       20     25 |       40       23       49 |      114       40       70 |      114       38 |      1420     10066
+      800   1016 |       93       64      102 |     1026     1086     1046 |      578      890 |      2082     25890
+     8000  10160 |      163      167     1648 |    27272    28131     2068 |    18207    22489 |     13879       780
+    30000  38100 |      495      455     2191 |   161383   207440     2014 |   122461   170407 |     79589       892
+   (o ca guarda potências grandes como símbolo; por isso × e dbl ficam baratos nele,
+    ao custo de às vezes não saber dizer se dois números são iguais)
+
+==================== 4. código gerado (bench_alg) ====================
+
+grade equilátera girada 15°, |i|,|j| ≤ 1048576, 4096 pontos
+ingenuo       1.09 ns/ponto   bit a bit 4510/8192
+estrito       1.02 ns/ponto   bit a bit 4510/8192
+algebrico    12.17 ns/ponto   bit a bit 8192/8192
+
+==================== 5. contra a versão anterior ====================
+
+tempo por operação (bench_num, ns):
+  carga                anterior        atual    ganho
+  arredonda_f64          1230,0         71,0    17,3x
+  conjugados               65,0         34,0     1,9x
+  explosao_12           38548,0      12499,0     3,1x
+  grade_exata_n5          426,0        291,0     1,5x
+  inverso                 803,0        233,0     3,4x
+
+cancelamento extremo, (√2−1)^k·2^m em double:
+       k  anterior                                           atual                           
+     100  0x1.cbbd0e79a8957p-1                     0.02 ms   igual                    0.02 ms
+    1000  0x1.5ce8131bfdd25p-1                     0.03 ms   igual                    0.03 ms
+    5000  0x1.2cf8c36e90334p-1                     0.20 ms   igual                    0.04 ms
+   10000  0x1.61d7fbc65d613p-1                     1.52 ms   igual                    0.07 ms
+   12000  0x1.48a3b599e38dap-1                     0.49 ms   igual                    1.38 ms
+   13000  0x1.bfe877c1da613p-1                     0.48 ms   igual                    0.08 ms
+   15000  0x1.a000f268b47fp-1                      0.50 ms   igual                    0.10 ms
+   20000  FALHOU (arredondamento não decidido)    0.92 ms   0x1.e9155a91ec558p-1     0.14 ms
+   30000  FALHOU (arredondamento não decidido)    0.54 ms   0x1.520189ea98137p-1     0.24 ms
+
+mesmas 100000 expressões nas duas versões (valor exato, double, float, status):
+  100000 linhas, 0 diferentes

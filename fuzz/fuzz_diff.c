@@ -7,9 +7,12 @@
  *      houver divergência, para separar cancelamento de bug);
  *   3. identidades exatas: (v·w)/w = v, (v+w)−w = v, v−v = 0.
  *
- *   fuzz_diff [iterações] [semente] [segundos]
+ *   fuzz_diff [iterações] [semente] [segundos] [eq]
  * Sem argumentos: 2000 iterações, semente 1 (é o que o ctest roda).
  * Com segundos > 0, roda até o tempo acabar e ignora as iterações.
+ * Com "eq", entram também as folhas novas (∛2, ⁴√5, √5, ln 2 e o número
+ * plástico ρ, definido pela equação ρ³ = ρ + 1), e SNAM_EPREC num número
+ * algébrico conta como achado: a cota de separação diz que não pode ocorrer.
  */
 #define _POSIX_C_SOURCE 199309L
 #include <stdio.h>
@@ -19,13 +22,15 @@
 #include <mpfr.h>
 #include "snam/snam.h"
 
-typedef enum { L_RAT, L_S2, L_S3, L_PI, L_E, L_IPI, O_ADD, O_SUB, O_MUL, O_DIV, O_NEG, O_POW } kind;
+typedef enum { L_RAT, L_S2, L_S3, L_PI, L_E, L_IPI, L_CB2, L_R45, L_S5, L_LN2, L_RHO, O_ADD, O_SUB, O_MUL, O_DIV, O_NEG, O_POW } kind;
 typedef struct { kind k; int a, b; long p, q; char big[48]; } node;
 
 #define MAXN 64
 static node T[MAXN];
 static int nn;
 static uint64_t rng, iter_seed;
+static int eq_mode;
+static snam_sym rho_sym;
 
 static uint64_t rnd(void) {
     rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17;
@@ -52,6 +57,7 @@ static int gen(int depth) {
                 if (rnd() % 8 == 0) { n->p = (long)(rnd() >> 2) * (rnd() & 1 ? 1 : -1); n->q = (long)(rnd() >> 3) + 1; }
             }
         } else n->k = (kind)(L_S2 + (r - 5));
+        if (eq_mode && rnd() % 2) n->k = (kind)(L_CB2 + (int)(rnd() % 5));
         return i;
     }
     int r = (int)(rnd() % 12);
@@ -75,6 +81,11 @@ static snam_status ev(snam_num *out, int i) {
     case L_PI: return snam_num_set_pi(out);
     case L_E: return snam_num_set_e(out);
     case L_IPI: s = snam_num_set_pi(out); return s ? s : snam_num_pow_si(out, out, -1);
+    case L_CB2: return snam_num_set_root_q(out, 2, 1, 3);
+    case L_R45: return snam_num_set_root_q(out, 5, 1, 4);
+    case L_S5: return snam_num_set_root_q(out, 5, 1, 2);
+    case L_LN2: return snam_num_set_ln2(out);
+    case L_RHO: return snam_num_set_sym(out, rho_sym);
     default: break;
     }
     snam_num_init(&a); snam_num_init(&b);
@@ -107,6 +118,20 @@ static void evf(mpfr_t out, int i, mpfr_prec_t p) {
     case L_PI: mpfr_const_pi(out, MPFR_RNDN); return;
     case L_E: mpfr_set_ui(out, 1, MPFR_RNDN); mpfr_exp(out, out, MPFR_RNDN); return;
     case L_IPI: mpfr_const_pi(out, MPFR_RNDN); mpfr_ui_div(out, 1, out, MPFR_RNDN); return;
+    case L_CB2: mpfr_set_ui(out, 2, MPFR_RNDN); mpfr_cbrt(out, out, MPFR_RNDN); return;
+    case L_R45: mpfr_set_ui(out, 5, MPFR_RNDN); mpfr_rootn_ui(out, out, 4, MPFR_RNDN); return;
+    case L_S5: mpfr_sqrt_ui(out, 5, MPFR_RNDN); return;
+    case L_LN2: mpfr_const_log2(out, MPFR_RNDN); return;
+    case L_RHO: {   /* ρ = ∛((9+√69)/18) + ∛((9−√69)/18) */
+        mpfr_t r, t;
+        mpfr_inits2(p + 64, r, t, (mpfr_ptr)0);
+        mpfr_sqrt_ui(r, 69, MPFR_RNDN);
+        mpfr_ui_sub(t, 9, r, MPFR_RNDN); mpfr_div_ui(t, t, 18, MPFR_RNDN); mpfr_cbrt(t, t, MPFR_RNDN);
+        mpfr_add_ui(r, r, 9, MPFR_RNDN); mpfr_div_ui(r, r, 18, MPFR_RNDN); mpfr_cbrt(r, r, MPFR_RNDN);
+        mpfr_add(out, r, t, MPFR_RNDN);
+        mpfr_clears(r, t, (mpfr_ptr)0);
+        return;
+    }
     default: break;
     }
     mpfr_inits2(p, a, b, (mpfr_ptr)0);
@@ -151,7 +176,16 @@ int main(int argc, char **argv) {
     long iters = argc > 1 ? atol(argv[1]) : 2000;
     rng = argc > 2 ? strtoull(argv[2], NULL, 10) : 1;
     double secs = argc > 3 ? atof(argv[3]) : 0;
+    eq_mode = argc > 4 && strcmp(argv[4], "eq") == 0;
     if (!rng) rng = 1;
+    if (eq_mode) {
+        const long plastic[3] = {-1, -1, 0};
+        mpq_t lo, hi;
+        mpq_init(lo); mpq_init(hi);
+        mpq_set_ui(lo, 1, 1); mpq_set_ui(hi, 2, 1);
+        if (snam_sym_algebraic(&rho_sym, plastic, 3, lo, hi, "rho")) { fprintf(stderr, "registro de ρ falhou\n"); return 2; }
+        mpq_clear(lo); mpq_clear(hi);
+    }
     snam_set_limits((snam_limits){2048, 1u << 16});
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -181,6 +215,7 @@ int main(int argc, char **argv) {
         /* 2. arredondamento vs MPFR */
         double d;
         s = snam_num_to_double(&d, &v);
+        if (s == SNAM_EPREC && eq_mode && snam_num_is_algebraic(&v)) { report("EPREC em número algébrico", root); found++; continue; }
         if (s == SNAM_EPREC) { inconclusive++; }
         else if (s) { report("to_double falhou", root); found++; continue; }
         else {
@@ -224,5 +259,6 @@ int main(int argc, char **argv) {
            run, checked_round, skipped, inconclusive, found);
     snam_num_clear(&v); snam_num_clear(&w); snam_num_clear(&vb); snam_num_clear(&t); snam_num_clear(&u);
     mpfr_free_cache();
+    snam_free_cache();
     return found ? 1 : 0;
 }

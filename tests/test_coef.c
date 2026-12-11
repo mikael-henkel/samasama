@@ -15,14 +15,14 @@ int main(void) {
     snam_num_set_si(&b, 1);
     CHECK_OK(snam_num_add(&r, &a, &b));
     CHECK_STR(&r, SNAM_FMT_ASCII, "9223372036854775808");
-    CHECK(r.t[0].c.big == 1);
+    CHECK(r.big == 1);
     CHECK_OK(snam_num_sub(&r, &r, &b));
-    CHECK(r.t[0].c.big == 0);
+    CHECK(r.big == 0);
     CHECK(snam_num_equal(&r, &a));          /* mesma representação canônica */
 
     /* LONG_MIN não pode ser pequeno (a negação estouraria) */
     snam_num_set_si(&a, LONG_MIN);
-    CHECK(a.t[0].c.big == 1);
+    CHECK(a.big == 1);
     CHECK_STR(&a, SNAM_FMT_ASCII, "-9223372036854775808");
     CHECK_OK(snam_num_neg(&r, &a));
     CHECK_STR(&r, SNAM_FMT_ASCII, "9223372036854775808");
@@ -88,7 +88,7 @@ int main(void) {
     /* modo forçado: GMP em tudo, mesmos resultados */
     snam_debug_force_big(1);
     set_dec(&a, "3/7");
-    CHECK(a.t[0].c.big == 1);
+    CHECK(a.big == 1);
     CHECK_OK(snam_num_mul(&r, &a, &s2));
     CHECK_STR(&r, SNAM_FMT_ASCII, "3/7*sqrt2");
     snam_debug_force_big(0);
